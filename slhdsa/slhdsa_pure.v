@@ -466,9 +466,10 @@ fn wots_pk_gen(sk_seed []u8, pk_seed []u8, adrs_in [32]u8) [16]u8 {
 	mut tmp := []u8{len: pure_len * pure_n}
 	for i in 0 .. pure_len {
 		adrs_set_chain_or_height(mut sk_adrs, u32(i))
-		sk_i := shake_prf(pk_seed, sk_seed, sk_adrs)
+		mut sk_i := shake_prf(pk_seed, sk_seed, sk_adrs)
 		adrs_set_chain_or_height(mut adrs, u32(i))
 		pk_i := chain(sk_i[..], 0, u32(pure_w - 1), pk_seed, adrs)
+		subtle.zeroize(mut sk_i[..])
 		for k in 0 .. pure_n {
 			tmp[i * pure_n + k] = pk_i[k]
 		}

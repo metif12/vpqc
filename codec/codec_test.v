@@ -76,3 +76,12 @@ fn test_pem_bounds_and_malformed_input_rejected() {
 		assert false, 'oversized PEM input must be rejected'
 	}
 }
+
+fn test_corrupted_base64_padding_rejected() {
+	for bad_b64 in ['====', 'A===', 'AB=C', 'AA=A', 'AAAA===='] {
+		pem_text := '-----BEGIN TEST-----\n${bad_b64}\n-----END TEST-----\n'
+		if _ := decode_pem(pem_text, 'TEST') {
+			assert false, 'malformed base64 padding `${bad_b64}` must be rejected'
+		}
+	}
+}

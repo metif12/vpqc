@@ -363,9 +363,12 @@ pub fn build_report(target string, findings []Finding) InventoryReport {
 	}
 }
 
+// max_scan_depth bounds recursive directory traversal in `scan_directory`.
+pub const max_scan_depth = 32
+
 // scan_directory recursively scans `.v`, `v.mod`, `.json`, `.toml`, `.yml`, `.yaml`, and `.conf`
-// files under `root` up to `max_files` (skipping `.git` and `node_modules`), producing a
-// NIST IR 8547 / SP 800-227 InventoryReport.
+// files under `root` up to `max_files` and `max_scan_depth` (skipping `.git`, `node_modules`,
+// and symlinks), producing a NIST IR 8547 / SP 800-227 InventoryReport.
 pub fn scan_directory(root string, max_files int) !InventoryReport {
 	if !os.is_dir(root) {
 		return error('migration: target directory does not exist: ${root}')
@@ -375,7 +378,7 @@ pub fn scan_directory(root string, max_files int) !InventoryReport {
 	}
 	mut findings := []Finding{}
 	mut files := []string{}
-	truncated := collect_files(root, max_files, mut files)
+	truncated := collect_files(root, max_files, 0, mut files)
 	files.sort()
 	for path in files {
 		rel := path.trim_string_left(root).trim_left('/')
@@ -404,28 +407,36 @@ pub fn scan_directory(root string, max_files int) !InventoryReport {
 	}
 }
 
-fn collect_files(dir string, max_files int, mut out []string) bool {
-	if out.len >= max_files {
+fn collect_files(dir string, max_files int, depth int, mut out []string) bool {
+	if depth > max_scan_depth {
 		return true
 	}
-	entries := os.ls(dir) or { return false }
+	mut truncated := false
+	mut entries := os.ls(dir) or { return false }
+	entries.sort()
 	for entry in entries {
 		if entry == '.git' || entry == 'node_modules' {
 			continue
 		}
-		if out.len >= max_files {
-			return true
-		}
 		full := os.join_path(dir, entry)
+		if os.is_link(full) {
+			continue
+		}
 		if os.is_dir(full) {
-			if collect_files(full, max_files, mut out) {
+			if out.len >= max_files {
 				return true
 			}
+			if collect_files(full, max_files, depth + 1, mut out) {
+				truncated = true
+			}
 		} else if is_scannable_file(entry) {
+			if out.len >= max_files {
+				return true
+			}
 			out << full
 		}
 	}
-	return false
+	return truncated
 }
 
 fn is_scannable_file(name string) bool {

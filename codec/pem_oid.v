@@ -206,16 +206,7 @@ pub fn decode_pem(pem_text string, expected_label string) !PemBlock {
 		b64_buf.write_string(part)
 	}
 	b64_str := b64_buf.str()
-	if b64_str.len == 0 || b64_str.len % 4 != 0 {
-		return error('codec: invalid base64 length inside PEM block')
-	}
-	for ch in b64_str.bytes() {
-		valid := (ch >= `A` && ch <= `Z`) || (ch >= `a` && ch <= `z`) || (ch >= `0` && ch <= `9`)
-			|| ch == `+` || ch == `/` || ch == `=`
-		if !valid {
-			return error('codec: invalid base64 character inside PEM block')
-		}
-	}
+	validate_rfc4648_base64(b64_str)!
 
 	decoded := base64.decode(b64_str)
 	if decoded.len == 0 || decoded.len > max_pem_payload_bytes {
@@ -224,6 +215,57 @@ pub fn decode_pem(pem_text string, expected_label string) !PemBlock {
 	return PemBlock{
 		label:   label
 		payload: decoded
+	}
+}
+
+fn b64_value(ch u8) !u8 {
+	if ch >= `A` && ch <= `Z` {
+		return ch - `A`
+	}
+	if ch >= `a` && ch <= `z` {
+		return ch - `a` + 26
+	}
+	if ch >= `0` && ch <= `9` {
+		return ch - `0` + 52
+	}
+	if ch == `+` {
+		return 62
+	}
+	if ch == `/` {
+		return 63
+	}
+	return error('codec: invalid base64 character inside PEM block')
+}
+
+// Enforces strict RFC 4648 base64 syntax, trailing-only `=` padding (<= 2), and
+// canonical zero unused trailing bits (rejecting `====`, `A===`, `AB=C`, `AA=A`, `AAAA====`).
+fn validate_rfc4648_base64(b64_str string) ! {
+	if b64_str.len == 0 || b64_str.len % 4 != 0 {
+		return error('codec: invalid base64 length inside PEM block')
+	}
+	bytes := b64_str.bytes()
+	for i in 0 .. bytes.len - 2 {
+		_ = b64_value(bytes[i])!
+	}
+	c2 := bytes[bytes.len - 2]
+	c1 := bytes[bytes.len - 1]
+	if c2 == `=` {
+		if c1 != `=` {
+			return error('codec: invalid non-terminal base64 padding')
+		}
+		v := b64_value(bytes[bytes.len - 3])!
+		if (v & 0x0f) != 0 {
+			return error('codec: non-canonical base64 trailing bits with == padding')
+		}
+	} else {
+		v2 := b64_value(c2)!
+		if c1 == `=` {
+			if (v2 & 0x03) != 0 {
+				return error('codec: non-canonical base64 trailing bits with = padding')
+			}
+		} else {
+			_ = b64_value(c1)!
+		}
 	}
 }
 

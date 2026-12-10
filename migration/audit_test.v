@@ -114,6 +114,32 @@ fn test_scan_directory() {
 	}
 }
 
+fn test_scan_directory_skips_symlinks_and_bounds_depth() {
+	tmp_dir := os.join_path(os.temp_dir(), 'vpqc_migration_symlink_depth_test')
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+
+	os.write_file(os.join_path(tmp_dir, 'root.v'), 'import vpqc.mlkem\n') or { panic(err) }
+	// Self-referential directory symlink cycle must be skipped without infinite recursion.
+	os.symlink(tmp_dir, os.join_path(tmp_dir, 'loop_dir')) or {}
+
+	// Nested directories exceeding max_scan_depth must trigger `truncated = true`.
+	mut deep := tmp_dir
+	for i in 0 .. max_scan_depth + 2 {
+		deep = os.join_path(deep, 'd${i}')
+	}
+	os.mkdir_all(deep) or { panic(err) }
+	os.write_file(os.join_path(deep, 'too_deep.v'), 'import crypto.rsa\n') or { panic(err) }
+
+	report := scan_directory(tmp_dir, 1000) or { panic(err) }
+	assert report.summary.files_scanned == 1
+	assert report.summary.truncated == true
+	assert report.summary.quantum_vulnerable == 0
+}
+
 fn test_rsa_variants_and_non_false_positive_regression() {
 	for tok in ['RSA', 'RSA-1024', 'RSA-3072', 'RSA-4096', 'RSA-OAEP'] {
 		assessment := classify_algorithm(tok) or {
