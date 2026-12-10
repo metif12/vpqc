@@ -1,0 +1,86 @@
+name: VPQC Continuous Integration
+
+permissions:
+  contents: read
+
+env:
+  VJOBS: "1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  isolation:
+    name: Cryptographic Isolation Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout VPQC
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Enforce strict isolation
+        run: python3 tools/check_isolation.py --root .
+
+  run-tests-on-linux:
+    needs: isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flags: ""
+            label: pure-v
+          - flags: "--prod"
+            label: pure-v-prod
+    steps:
+      - name: Checkout VPQC
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: vpqc
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 60dc7622e6bc12996707172281b0e2dc8ee8445a
+
+      - name: Move VPQC source code to V Modules
+        run: |
+          mkdir -p ~/.vmodules
+          mv ./vpqc ~/.vmodules/vpqc
+
+      - name: Run scoped Pure-V package tests
+        run: |
+          cd ~/.vmodules/vpqc
+          ./bin/test ${{ matrix.flags }}
+
+      - name: Verify zero libcrypto linkage in default SLH-DSA Pure-V stub
+        if: matrix.flags == ''
+        run: |
+          cd ~/.vmodules
+          v -no-parallel -cc gcc -o /tmp/vpqc_slhdsa_test ./vpqc/slhdsa/slhdsa_test.v
+          if ldd /tmp/vpqc_slhdsa_test | grep -qi libcrypto; then
+            echo "ERROR: Default Pure-V slhdsa build linked libcrypto unexpectedly"
+            exit 1
+          fi
+          rm -f /tmp/vpqc_slhdsa_test
+
+  ci-gate:
+    name: CI Gate
+    needs: [isolation, run-tests-on-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "All required VPQC CI checks passed."

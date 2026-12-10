@@ -1,0 +1,237 @@
+module mlkem
+
+import crypto.rand
+import crypto.sha3
+import vpqc.subtle
+
+// EncapsulationKey holds a validated FIPS 203 ML-KEM encapsulation (public) key.
+pub struct EncapsulationKey {
+	kind Kind
+	raw  []u8
+}
+
+// DecapsulationKey holds a FIPS 203 ML-KEM decapsulation (private) key.
+pub struct DecapsulationKey {
+	kind Kind
+mut:
+	raw []u8
+}
+
+// kind returns the ML-KEM parameter set of this encapsulation key.
+pub fn (ek &EncapsulationKey) kind() Kind {
+	return ek.kind
+}
+
+// bytes returns a copy of the encoded encapsulation key bytes.
+pub fn (ek &EncapsulationKey) bytes() []u8 {
+	return ek.raw.clone()
+}
+
+// equal returns true if both encapsulation keys have the same parameter set and bytes
+// in constant time.
+pub fn (ek &EncapsulationKey) equal(other &EncapsulationKey) bool {
+	return ek.kind == other.kind && subtle.constant_time_compare(ek.raw, other.raw) == 1
+}
+
+// encapsulation_key_from_bytes validates and wraps an encoded FIPS 203 encapsulation key
+// (FIPS 203 Section 7.2 type check + modulus check: every 12-bit coefficient < 3329).
+pub fn encapsulation_key_from_bytes(kind Kind, raw []u8) !EncapsulationKey {
+	p := kind.params()
+	expected_len := 384 * p.k + 32
+	if raw.len != expected_len {
+		return error('mlkem: invalid encapsulation key length ${raw.len} for ${kind.name()}, expected ${expected_len}')
+	}
+	for i in 0 .. p.k {
+		_ = byte_decode_12_checked(raw[384 * i..384 * (i + 1)])!
+	}
+	return EncapsulationKey{
+		kind: kind
+		raw:  raw.clone()
+	}
+}
+
+// kind returns the ML-KEM parameter set of this decapsulation key.
+pub fn (dk &DecapsulationKey) kind() Kind {
+	return dk.kind
+}
+
+// bytes returns a copy of the encoded decapsulation key bytes.
+// Call `subtle.zeroize(mut b)` on the returned slice after serialization.
+pub fn (dk &DecapsulationKey) bytes() []u8 {
+	return dk.raw.clone()
+}
+
+// encapsulation_key extracts and validates the embedded encapsulation key from `dk`.
+pub fn (dk &DecapsulationKey) encapsulation_key() !EncapsulationKey {
+	p := dk.kind.params()
+	ek_start := 384 * p.k
+	ek_end := 768 * p.k + 32
+	if dk.raw.len != 768 * p.k + 96 {
+		return error('mlkem: decapsulation key has been zeroized or has invalid length')
+	}
+	return encapsulation_key_from_bytes(dk.kind, dk.raw[ek_start..ek_end])
+}
+
+// zeroize securely wipes the decapsulation key material from memory.
+pub fn (mut dk DecapsulationKey) zeroize() {
+	subtle.zeroize(mut dk.raw)
+}
+
+// decapsulation_key_from_bytes validates and wraps an encoded FIPS 203 decapsulation key
+// (FIPS 203 Section 7.3 length check + H(ek) hash consistency check + ek modulus check).
+pub fn decapsulation_key_from_bytes(kind Kind, raw []u8) !DecapsulationKey {
+	p := kind.params()
+	expected_len := 768 * p.k + 96
+	if raw.len != expected_len {
+		return error('mlkem: invalid decapsulation key length ${raw.len} for ${kind.name()}, expected ${expected_len}')
+	}
+	ek_start := 384 * p.k
+	ek_end := 768 * p.k + 32
+	h_start := ek_end
+	h_end := h_start + 32
+
+	ek_bytes := raw[ek_start..ek_end]
+	_ = encapsulation_key_from_bytes(kind, ek_bytes)!
+
+	computed_h := sha3.sum256(ek_bytes)
+	stored_h := raw[h_start..h_end]
+	if subtle.constant_time_compare(computed_h, stored_h) != 1 {
+		return error('mlkem: decapsulation key failed H(ek) consistency check')
+	}
+	return DecapsulationKey{
+		kind: kind
+		raw:  raw.clone()
+	}
+}
+
+// keygen generates a fresh FIPS 203 ML-KEM keypair using `crypto.rand.bytes`.
+pub fn keygen(kind Kind) !(EncapsulationKey, DecapsulationKey) {
+	mut d := rand.bytes(seed_d_size)!
+	mut z := rand.bytes(seed_z_size)!
+	defer {
+		subtle.zeroize(mut d)
+		subtle.zeroize(mut z)
+	}
+	return keygen_derand(kind, d, z)
+}
+
+// keygen_derand deterministically derives an ML-KEM keypair from `(d, z)` per FIPS 203 Algorithm 16.
+// WARNING: Intended ONLY for NIST ACVP/KAT verification and reproducible tests; production callers
+// MUST use `keygen`.
+pub fn keygen_derand(kind Kind, d []u8, z []u8) !(EncapsulationKey, DecapsulationKey) {
+	if d.len != seed_d_size {
+		return error('mlkem: invalid d seed length ${d.len}, expected ${seed_d_size}')
+	}
+	if z.len != seed_z_size {
+		return error('mlkem: invalid z seed length ${z.len}, expected ${seed_z_size}')
+	}
+	p := kind.params()
+	ek_pke, mut dk_pke := kpke_keygen(d, p)
+	h_ek := sha3.sum256(ek_pke)
+
+	mut dk := []u8{cap: 768 * p.k + 96}
+	dk << dk_pke
+	dk << ek_pke
+	dk << h_ek
+	dk << z
+	subtle.zeroize(mut dk_pke)
+
+	ek := EncapsulationKey{
+		kind: kind
+		raw:  ek_pke
+	}
+	dec_key := DecapsulationKey{
+		kind: kind
+		raw:  dk
+	}
+	return ek, dec_key
+}
+
+// encaps generates a fresh ciphertext and 32-byte shared secret for `ek` using `crypto.rand.bytes`
+// (FIPS 203 Algorithm 20). Returns `(ciphertext, shared_secret)`.
+pub fn encaps(ek &EncapsulationKey) !([]u8, []u8) {
+	mut m := rand.bytes(encaps_random_size)!
+	defer {
+		subtle.zeroize(mut m)
+	}
+	return encaps_derand(ek, m)
+}
+
+// encaps_derand deterministically encapsulates using explicit randomness `m` per FIPS 203 Algorithm 17.
+// WARNING: Intended ONLY for NIST ACVP/KAT verification and reproducible tests; production callers
+// MUST use `encaps`.
+pub fn encaps_derand(ek &EncapsulationKey, m []u8) !([]u8, []u8) {
+	if m.len != encaps_random_size {
+		return error('mlkem: invalid randomness length ${m.len}, expected ${encaps_random_size}')
+	}
+	p := ek.kind.params()
+	if ek.raw.len != 384 * p.k + 32 {
+		return error('mlkem: invalid encapsulation key length ${ek.raw.len}')
+	}
+	// Re-validate encapsulation key modulus bounds before encrypting.
+	for i in 0 .. p.k {
+		_ = byte_decode_12_checked(ek.raw[384 * i..384 * (i + 1)])!
+	}
+
+	h_ek := sha3.sum256(ek.raw)
+	mut g_in := []u8{cap: 64}
+	g_in << m
+	g_in << h_ek
+	mut kr := sha3.sum512(g_in)
+	subtle.zeroize(mut g_in)
+
+	k_shared := kr[..32].clone()
+	mut r := kr[32..64].clone()
+	subtle.zeroize(mut kr)
+
+	ct := kpke_encrypt(ek.raw, m, r, p)!
+	subtle.zeroize(mut r)
+	return ct, k_shared
+}
+
+// decaps decapsulates `ciphertext` using `dk` per FIPS 203 Algorithm 18 / 21 with
+// constant-time implicit rejection (no distinguishable failure oracle on ciphertext tampering).
+pub fn decaps(dk &DecapsulationKey, ciphertext []u8) ![]u8 {
+	p := dk.kind.params()
+	expected_dk_len := 768 * p.k + 96
+	expected_ct_len := 32 * (p.du * p.k + p.dv)
+	if dk.raw.len != expected_dk_len {
+		return error('mlkem: invalid decapsulation key length ${dk.raw.len}, expected ${expected_dk_len}')
+	}
+	if ciphertext.len != expected_ct_len {
+		return error('mlkem: invalid ciphertext length ${ciphertext.len}, expected ${expected_ct_len}')
+	}
+
+	dk_pke := dk.raw[..384 * p.k]
+	ek_pke := dk.raw[384 * p.k..768 * p.k + 32]
+	h_ek := dk.raw[768 * p.k + 32..768 * p.k + 64]
+	z := dk.raw[768 * p.k + 64..768 * p.k + 96]
+
+	mut m_prime := kpke_decrypt(dk_pke, ciphertext, p)
+	mut g_in := []u8{cap: 64}
+	g_in << m_prime
+	g_in << h_ek
+	mut kr := sha3.sum512(g_in)
+	subtle.zeroize(mut g_in)
+
+	mut k_prime := kr[..32].clone()
+	mut r_prime := kr[32..64].clone()
+	subtle.zeroize(mut kr)
+
+	mut j_in := []u8{cap: 32 + ciphertext.len}
+	j_in << z
+	j_in << ciphertext
+	mut k_bar := sha3.shake256(j_in, shared_secret_size)
+	subtle.zeroize(mut j_in)
+
+	c_prime := kpke_encrypt(ek_pke, m_prime, r_prime, p)!
+	subtle.zeroize(mut m_prime)
+	subtle.zeroize(mut r_prime)
+
+	eq := subtle.constant_time_compare(ciphertext, c_prime)
+	mut out := k_bar.clone()
+	subtle.constant_time_copy(eq, mut out, k_prime)
+	subtle.zeroize(mut k_prime)
+	subtle.zeroize(mut k_bar)
+	return out
+}

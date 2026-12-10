@@ -1,0 +1,19 @@
+# Compiled binaries and test executables
+*_test
+*_test.exe
+*.bin
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+
+# Node / Danger local installs
+.github/danger/node_modules/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

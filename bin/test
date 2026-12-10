@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+
+## Copyright (C) 2026 Vlang Science / The VPQC Contributors
+## Licensed under MIT
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+prod_mode=0
+autofree_mode=0
+use_slhdsa_openssl=0
+gc_strategy=""
+
+for arg in "$@"; do
+	case "$arg" in
+		--prod)
+			prod_mode=1
+			;;
+		--autofree)
+			autofree_mode=1
+			;;
+		--use-slhdsa-openssl)
+			use_slhdsa_openssl=1
+			;;
+		--use-gc=*)
+			gc_strategy="${arg#--use-gc=}"
+			;;
+		-h|--help)
+			cat <<'EOF'
+Usage: bin/test [OPTIONS]
+
+Options:
+  --prod                  Compile and run tests with -prod
+  --autofree              Compile and run tests with -autofree
+  --use-gc=STRATEGY       Compile and run tests with -gc STRATEGY
+  --use-slhdsa-openssl    Also run OpenSSL 3.5+ SLH-DSA FFI tests (-d vpqc_slhdsa_openssl)
+  -h, --help              Show this help message
+EOF
+			exit 0
+			;;
+		*)
+			echo "Unknown option: $arg" >&2
+			exit 2
+			;;
+	esac
+done
+
+flags=("-no-parallel")
+if [[ "$(uname -s)" == "Darwin" ]]; then
+	flags+=("-cc" "clang")
+else
+	flags+=("-cc" "gcc")
+fi
+
+if [[ ${prod_mode} -eq 1 ]]; then
+	flags+=("-prod")
+	if [[ "$(uname -s)" == "Linux" ]]; then
+		flags+=("-cflags" "-fno-lto")
+	fi
+fi
+
+if [[ ${autofree_mode} -eq 1 ]]; then
+	flags+=("-autofree")
+fi
+
+if [[ -n "${gc_strategy}" ]]; then
+	flags+=("-gc" "${gc_strategy}")
+fi
+
+packages=(
+	"subtle"
+	"mlkem"
+	"mldsa"
+	"slhdsa"
+	"hybrid"
+	"migration"
+)
+
+echo "Running vpqc isolation check..."
+python3 "${ROOT_DIR}/tools/check_isolation.py" --root "${ROOT_DIR}"
+
+echo "Running vpqc tests sequentially (one package per invocation)..."
+for pkg in "${packages[@]}"; do
+	echo "==> v ${flags[*]} test ${ROOT_DIR}/${pkg}"
+	VJOBS=1 v "${flags[@]}" test "${ROOT_DIR}/${pkg}"
+done
+
+if [[ ${use_slhdsa_openssl} -eq 1 ]]; then
+	echo "==> v ${flags[*]} -d vpqc_slhdsa_openssl test ${ROOT_DIR}/slhdsa"
+	VJOBS=1 v "${flags[@]}" -d vpqc_slhdsa_openssl test "${ROOT_DIR}/slhdsa"
+fi
+
+while IFS= read -r -d '' test_binary; do
+	rm -f "${test_binary}"
+done < <(find "${ROOT_DIR}" -type f \( -name '*_test' -o -name '*_test.exe' \) -print0)
+
+echo "All vpqc scoped package tests passed."
