@@ -29,6 +29,7 @@ pub:
 	classification Classification
 	nist_reference string
 	recommendation string
+	v_snippet      string
 }
 
 // Finding represents a single detected cryptographic usage in source code or manifests.
@@ -40,6 +41,7 @@ pub:
 	classification string
 	nist_reference string
 	recommendation string
+	v_snippet      string
 }
 
 // Summary aggregates finding counts across NIST IR 8547 risk categories.
@@ -51,6 +53,8 @@ pub:
 	pqc_standardized   int
 	hybrid_recommended int
 	migration_required bool
+	files_scanned      int
+	truncated          bool
 }
 
 // InventoryReport holds all cryptographic inventory findings for a scanned target.
@@ -68,6 +72,7 @@ struct PatternRule {
 	classification Classification
 	nist_reference string
 	recommendation string
+	v_snippet      string
 }
 
 const pattern_rules = [
@@ -78,6 +83,7 @@ const pattern_rules = [
 		classification: .hybrid_recommended
 		nist_reference: 'NIST SP 800-227 / IETF draft-ietf-tls-ecdhe-mlkem'
 		recommendation: 'Retain hybrid X25519+ML-KEM-768 transition profile and monitor pure-PQC policy milestones.'
+		v_snippet:      'import vpqc.hybrid; ek, dk := hybrid.keygen()!'
 	},
 	PatternRule{
 		tokens:         ['secp256r1mlkem768', 'p256_mlkem768']
@@ -85,6 +91,7 @@ const pattern_rules = [
 		classification: .hybrid_recommended
 		nist_reference: 'NIST SP 800-227'
 		recommendation: 'Retain hybrid ECDHE+ML-KEM-768 transition profile.'
+		v_snippet:      'import vpqc.hybrid; ek, dk := hybrid.keygen()!'
 	},
 	// Standardized PQC
 	PatternRule{
@@ -93,6 +100,7 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 203 / NIST SP 800-227'
 		recommendation: 'Compliant Category 5 KEM; enforce encapsulation key modulus checks and implicit rejection.'
+		v_snippet:      'import vpqc.mlkem; ek, dk := mlkem.keygen(.ml_kem_1024)!'
 	},
 	PatternRule{
 		tokens:         ['ml-kem-768', 'ml_kem_768', 'mlkem768', 'vpqc.mlkem']
@@ -100,6 +108,7 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 203 / NIST SP 800-227'
 		recommendation: 'Compliant Category 3 KEM; enforce encapsulation key modulus checks and implicit rejection.'
+		v_snippet:      'import vpqc.mlkem; ek, dk := mlkem.keygen(.ml_kem_768)!'
 	},
 	PatternRule{
 		tokens:         ['ml-kem-512', 'ml_kem_512', 'mlkem512']
@@ -107,6 +116,7 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 203 / NIST SP 800-227'
 		recommendation: 'Compliant Category 1 KEM; consider ML-KEM-768 for new long-lived confidentiality targets.'
+		v_snippet:      'import vpqc.mlkem; ek, dk := mlkem.keygen(.ml_kem_512)!'
 	},
 	PatternRule{
 		tokens:         ['ml-dsa-87', 'ml_dsa_87', 'mldsa87']
@@ -114,6 +124,7 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 204'
 		recommendation: 'Compliant Category 5 post-quantum signature scheme.'
+		v_snippet:      'import vpqc.mldsa; sk := mldsa.generate(.ml_dsa_87)!'
 	},
 	PatternRule{
 		tokens:         ['ml-dsa-65', 'ml_dsa_65', 'mldsa65', 'x.crypto.mldsa', 'vpqc.mldsa']
@@ -121,6 +132,7 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 204'
 		recommendation: 'Compliant Category 3 post-quantum signature scheme.'
+		v_snippet:      'import vpqc.mldsa; sk := mldsa.generate(.ml_dsa_65)!'
 	},
 	PatternRule{
 		tokens:         ['ml-dsa-44', 'ml_dsa_44', 'mldsa44']
@@ -128,13 +140,15 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 204'
 		recommendation: 'Compliant Category 2 post-quantum signature scheme.'
+		v_snippet:      'import vpqc.mldsa; sk := mldsa.generate(.ml_dsa_44)!'
 	},
 	PatternRule{
 		tokens:         ['slh-dsa', 'slh_dsa', 'slhdsa', 'x.crypto.slhdsa', 'vpqc.slhdsa']
 		primitive:      'SLH-DSA'
 		classification: .pqc_standardized
 		nist_reference: 'FIPS 205'
-		recommendation: 'Compliant stateless hash-based signature; note OpenSSL 3.5+ FFI requirement if using vpqc.slhdsa.'
+		recommendation: 'Compliant stateless hash-based signature; SHAKE-128f/128s run in Pure V via vpqc.slhdsa.'
+		v_snippet:      'import vpqc.slhdsa; sk := slhdsa.pure_generate(.shake_128f)!'
 	},
 	// Quantum-vulnerable classical asymmetric primitives (Shor's algorithm)
 	PatternRule{
@@ -145,6 +159,7 @@ const pattern_rules = [
 		classification: .quantum_vulnerable
 		nist_reference: 'NIST IR 8547'
 		recommendation: 'Replace RSA key exchange with ML-KEM-768 / X25519MLKEM768 and signatures with ML-DSA-65 or SLH-DSA.'
+		v_snippet:      'import vpqc.mlkem; import vpqc.mldsa // ek, dk := mlkem.keygen(.ml_kem_768)!'
 	},
 	PatternRule{
 		tokens:         ['crypto.ecdsa', 'ecdsa', 'secp256r1', 'prime256v1', 'p-256', 'p-384',
@@ -153,13 +168,15 @@ const pattern_rules = [
 		classification: .quantum_vulnerable
 		nist_reference: 'NIST IR 8547'
 		recommendation: 'Migrate ECDSA signatures to ML-DSA-65 (FIPS 204) and ECDHE key exchange to X25519MLKEM768.'
+		v_snippet:      'import vpqc.mldsa; import vpqc.hybrid // sk := mldsa.generate(.ml_dsa_65)!'
 	},
 	PatternRule{
 		tokens:         ['crypto.ed25519', 'ed25519', 'ed448']
 		primitive:      'Ed25519/Ed448'
 		classification: .quantum_vulnerable
 		nist_reference: 'NIST IR 8547'
-		recommendation: 'Migrate EdDSA signatures to ML-DSA-44/65 (FIPS 204) or hybrid transition signatures.'
+		recommendation: 'Migrate EdDSA signatures to ML-DSA-44/65 (FIPS 204) or hybrid Ed25519+ML-DSA-65 signatures.'
+		v_snippet:      'import vpqc.hybrid // sk := hybrid.generate_sig_keypair()!'
 	},
 	PatternRule{
 		tokens:         ['x.crypto.curve25519', 'curve25519', 'x25519', 'x448']
@@ -167,6 +184,7 @@ const pattern_rules = [
 		classification: .quantum_vulnerable
 		nist_reference: 'NIST IR 8547 / NIST SP 800-227'
 		recommendation: 'Upgrade standalone X25519 key agreement to vpqc.hybrid (X25519MLKEM768) or ML-KEM-768.'
+		v_snippet:      'import vpqc.hybrid // ek, dk := hybrid.keygen()!'
 	},
 	PatternRule{
 		tokens:         ['net.openssl', 'net.mbedtls', 'tls_ecdhe_rsa', 'tls_ecdhe_ecdsa']
@@ -174,6 +192,7 @@ const pattern_rules = [
 		classification: .quantum_vulnerable
 		nist_reference: 'NIST IR 8547'
 		recommendation: 'Audit TLS cipher/group negotiation to enable X25519MLKEM768 key share and PQC certificates.'
+		v_snippet:      'import vpqc.envelope // env := envelope.seal(&recipient, data)!'
 	},
 	// Quantum-weakened symmetric / hash primitives (Grover / collision bounds)
 	PatternRule{
@@ -182,6 +201,7 @@ const pattern_rules = [
 		classification: .quantum_weakened
 		nist_reference: 'NIST IR 8547'
 		recommendation: 'Upgrade AES-128 to AES-256 for 128-bit post-quantum security margin against Grover search.'
+		v_snippet:      'import vpqc.envelope // Uses AES-256-CTR + HMAC-SHA256'
 	},
 	PatternRule{
 		tokens:         ['crypto.sha1', 'sha-1', 'sha1', 'crypto.md5', 'md5']
@@ -189,6 +209,7 @@ const pattern_rules = [
 		classification: .quantum_weakened
 		nist_reference: 'NIST IR 8547'
 		recommendation: 'Discontinue SHA-1/MD5 immediately and migrate to SHA-256 / SHA3-256 / SHA3-512.'
+		v_snippet:      'import crypto.sha3 // digest := sha3.sum256(data)'
 	},
 	PatternRule{
 		tokens:         ['aes-256', 'aes256', 'chacha20poly1305', 'crypto.sha256', 'crypto.sha512',
@@ -197,6 +218,7 @@ const pattern_rules = [
 		classification: .pqc_standardized
 		nist_reference: 'NIST IR 8547'
 		recommendation: '256-bit symmetric/hash primitives retain adequate post-quantum security margin.'
+		v_snippet:      'import vpqc.slhdsa // or crypto.sha3 for SHA3-256/512'
 	},
 ]
 
@@ -244,6 +266,7 @@ pub fn classify_algorithm(name string) ?AlgorithmAssessment {
 					classification: rule.classification
 					nist_reference: rule.nist_reference
 					recommendation: rule.recommendation
+					v_snippet:      rule.v_snippet
 				}
 			}
 		}
@@ -277,6 +300,7 @@ pub fn scan_source_text(source_path string, content string) []Finding {
 						classification: rule.classification.label()
 						nist_reference: rule.nist_reference
 						recommendation: rule.recommendation
+						v_snippet:      rule.v_snippet
 					}
 					break
 				}
@@ -298,12 +322,13 @@ pub fn scan_vmod(content string) []Finding {
 			classification: Classification.quantum_vulnerable.label()
 			nist_reference: 'NIST IR 8547 / NIST SP 800-227'
 			recommendation: 'Verify classical TLS/crypto dependencies support hybrid X25519MLKEM768 and FIPS 203/204.'
+			v_snippet:      'import vpqc.hybrid; import vpqc.mldsa; import vpqc.slhdsa'
 		}
 	}
 	return findings
 }
 
-fn summarize(findings []Finding) Summary {
+fn summarize(findings []Finding, files_scanned int, truncated bool) Summary {
 	mut qv := 0
 	mut qw := 0
 	mut ps := 0
@@ -324,6 +349,8 @@ fn summarize(findings []Finding) Summary {
 		pqc_standardized:   ps
 		hybrid_recommended: hr
 		migration_required: qv > 0 || qw > 0
+		files_scanned:      files_scanned
+		truncated:          truncated
 	}
 }
 
@@ -332,25 +359,29 @@ pub fn build_report(target string, findings []Finding) InventoryReport {
 	return InventoryReport{
 		target:   target
 		findings: findings
-		summary:  summarize(findings)
+		summary:  summarize(findings, 0, false)
 	}
 }
 
 // scan_directory recursively scans `.v`, `v.mod`, `.json`, `.toml`, `.yml`, `.yaml`, and `.conf`
-// files under `root`, producing a NIST IR 8547 / SP 800-227 InventoryReport.
-pub fn scan_directory(root string) !InventoryReport {
+// files under `root` up to `max_files` (skipping `.git` and `node_modules`), producing a
+// NIST IR 8547 / SP 800-227 InventoryReport.
+pub fn scan_directory(root string, max_files int) !InventoryReport {
 	if !os.is_dir(root) {
 		return error('migration: target directory does not exist: ${root}')
 	}
+	if max_files <= 0 {
+		return error('migration: max_files must be > 0, got ${max_files}')
+	}
 	mut findings := []Finding{}
 	mut files := []string{}
-	collect_files(root, mut files)
+	truncated := collect_files(root, max_files, mut files)
 	files.sort()
 	for path in files {
 		rel := path.trim_string_left(root).trim_left('/')
 		content := os.read_file(path) or { continue }
 		if os.base(path) == 'v.mod' {
-			mut vmod_findings := scan_vmod(content)
+			vmod_findings := scan_vmod(content)
 			for f in vmod_findings {
 				findings << Finding{
 					source:         rel
@@ -359,28 +390,42 @@ pub fn scan_directory(root string) !InventoryReport {
 					classification: f.classification
 					nist_reference: f.nist_reference
 					recommendation: f.recommendation
+					v_snippet:      f.v_snippet
 				}
 			}
 		} else {
 			findings << scan_source_text(rel, content)
 		}
 	}
-	return build_report(root, findings)
+	return InventoryReport{
+		target:   root
+		findings: findings
+		summary:  summarize(findings, files.len, truncated)
+	}
 }
 
-fn collect_files(dir string, mut out []string) {
-	entries := os.ls(dir) or { return }
+fn collect_files(dir string, max_files int, mut out []string) bool {
+	if out.len >= max_files {
+		return true
+	}
+	entries := os.ls(dir) or { return false }
 	for entry in entries {
 		if entry == '.git' || entry == 'node_modules' {
 			continue
 		}
+		if out.len >= max_files {
+			return true
+		}
 		full := os.join_path(dir, entry)
 		if os.is_dir(full) {
-			collect_files(full, mut out)
+			if collect_files(full, max_files, mut out) {
+				return true
+			}
 		} else if is_scannable_file(entry) {
 			out << full
 		}
 	}
+	return false
 }
 
 fn is_scannable_file(name string) bool {
@@ -426,13 +471,14 @@ pub fn (r &InventoryReport) to_markdown() string {
 	sb.writeln('- **Quantum-Weakened:** ${r.summary.quantum_weakened}')
 	sb.writeln('- **Hybrid-Recommended:** ${r.summary.hybrid_recommended}')
 	sb.writeln('- **PQC-Standardized:** ${r.summary.pqc_standardized}')
+	sb.writeln('- **Files Scanned:** ${r.summary.files_scanned} (truncated: ${r.summary.truncated})')
 	sb.writeln('- **Migration Required:** ${r.summary.migration_required}')
 	sb.writeln('')
 	if r.findings.len > 0 {
-		sb.writeln('| Source | Line | Primitive | Classification | Reference | Recommendation |')
-		sb.writeln('|---|---:|---|---|---|---|')
+		sb.writeln('| Source | Line | Primitive | Classification | Reference | Recommendation | V Remediation |')
+		sb.writeln('|---|---:|---|---|---|---|---|')
 		for f in r.findings {
-			sb.writeln('| `${f.source}` | ${f.line} | ${f.primitive} | `${f.classification}` | ${f.nist_reference} | ${f.recommendation} |')
+			sb.writeln('| `${f.source}` | ${f.line} | ${f.primitive} | `${f.classification}` | ${f.nist_reference} | ${f.recommendation} | `${f.v_snippet}` |')
 		}
 	} else {
 		sb.writeln('No cryptographic primitives detected.')

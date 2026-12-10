@@ -189,10 +189,104 @@ def verify_mlkem_kats_with_openssl(root: Path) -> None:
     print(f"OpenSSL {hex(ver)} live EVP_PKEY ML-KEM-512/768/1024 KAT cross-check passed.")
 
 
+def verify_slhdsa_kats_with_openssl(root: Path) -> None:
+    try:
+        lib = ctypes.CDLL("libcrypto.so")
+        ver = lib.OpenSSL_version_num()
+    except OSError:
+        print("OpenSSL libcrypto.so not found; skipping optional OpenSSL SLH-DSA KAT cross-check.")
+        return
+
+    if ver < 0x030500000:
+        print(f"OpenSSL {hex(ver)} < 3.5; skipping optional OpenSSL SLH-DSA KAT cross-check.")
+        return
+
+    slh_test = (root / "slhdsa" / "slhdsa_test.v").read_text(encoding="utf-8")
+    lib.EVP_PKEY_CTX_new_from_name.restype = ctypes.c_void_p
+    lib.EVP_PKEY_CTX_new_from_name.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+    lib.EVP_PKEY_CTX_new_from_pkey.restype = ctypes.c_void_p
+    lib.EVP_PKEY_CTX_new_from_pkey.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+    lib.EVP_PKEY_CTX_free.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_free.argtypes = [ctypes.c_void_p]
+    lib.OSSL_PARAM_BLD_new.restype = ctypes.c_void_p
+    lib.OSSL_PARAM_BLD_free.argtypes = [ctypes.c_void_p]
+    lib.OSSL_PARAM_BLD_push_octet_string.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t
+    ]
+    lib.OSSL_PARAM_BLD_push_int.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    lib.OSSL_PARAM_BLD_to_param.restype = ctypes.c_void_p
+    lib.OSSL_PARAM_BLD_to_param.argtypes = [ctypes.c_void_p]
+    lib.OSSL_PARAM_free.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_keygen_init.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_CTX_set_params.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.EVP_PKEY_keygen.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    lib.EVP_PKEY_get_octet_string_param.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)
+    ]
+    lib.EVP_SIGNATURE_fetch.restype = ctypes.c_void_p
+    lib.EVP_SIGNATURE_fetch.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+    lib.EVP_SIGNATURE_free.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_sign_message_init.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.EVP_PKEY_sign.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_void_p, ctypes.c_size_t
+    ]
+
+    seed = bytes(range(1, 49))
+    msg = b"vpqc pure-v slh-dsa kat"
+    ctx_str = b"vpqc-fips205"
+
+    for alg in [b"SLH-DSA-SHAKE-128f", b"SLH-DSA-SHAKE-128s"]:
+        kctx = lib.EVP_PKEY_CTX_new_from_name(None, alg, None)
+        assert kctx
+        bld = lib.OSSL_PARAM_BLD_new()
+        sbuf = ctypes.create_string_buffer(seed, len(seed))
+        assert lib.OSSL_PARAM_BLD_push_octet_string(bld, b"seed", sbuf, len(seed)) == 1
+        params = lib.OSSL_PARAM_BLD_to_param(bld)
+        assert lib.EVP_PKEY_keygen_init(kctx) == 1
+        assert lib.EVP_PKEY_CTX_set_params(kctx, params) == 1
+        pkey = ctypes.c_void_p()
+        assert lib.EVP_PKEY_keygen(kctx, ctypes.byref(pkey)) == 1
+        lib.OSSL_PARAM_free(params)
+        lib.OSSL_PARAM_BLD_free(bld)
+        lib.EVP_PKEY_CTX_free(kctx)
+
+        pk_buf = ctypes.create_string_buffer(64)
+        pk_len = ctypes.c_size_t(64)
+        assert lib.EVP_PKEY_get_octet_string_param(pkey, b"pub", pk_buf, 64, ctypes.byref(pk_len)) == 1
+
+        sctx = lib.EVP_PKEY_CTX_new_from_pkey(None, pkey, None)
+        sig_alg = lib.EVP_SIGNATURE_fetch(None, alg, None)
+        sbld = lib.OSSL_PARAM_BLD_new()
+        cbuf = ctypes.create_string_buffer(ctx_str, len(ctx_str))
+        assert lib.OSSL_PARAM_BLD_push_octet_string(sbld, b"context-string", cbuf, len(ctx_str)) == 1
+        assert lib.OSSL_PARAM_BLD_push_int(sbld, b"deterministic", 1) == 1
+        sparams = lib.OSSL_PARAM_BLD_to_param(sbld)
+        assert lib.EVP_PKEY_sign_message_init(sctx, sig_alg, sparams) == 1
+        mbuf = ctypes.create_string_buffer(msg, len(msg))
+        sig_buf = ctypes.create_string_buffer(20000)
+        sig_len = ctypes.c_size_t(20000)
+        assert lib.EVP_PKEY_sign(sctx, sig_buf, ctypes.byref(sig_len), mbuf, len(msg)) == 1
+
+        pk_hex = pk_buf.raw[: pk_len.value].hex()
+        sig_sha = hashlib.sha256(sig_buf.raw[: sig_len.value]).hexdigest()
+        assert pk_hex in slh_test, f"{alg.decode()} pk mismatch"
+        assert sig_sha in slh_test, f"{alg.decode()} sig_sha256 mismatch"
+
+        lib.OSSL_PARAM_free(sparams)
+        lib.OSSL_PARAM_BLD_free(sbld)
+        lib.EVP_SIGNATURE_free(sig_alg)
+        lib.EVP_PKEY_CTX_free(sctx)
+        lib.EVP_PKEY_free(pkey)
+
+    print(f"OpenSSL {hex(ver)} live EVP_PKEY SLH-DSA-SHAKE-128f/128s KAT cross-check passed.")
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     verify_hybrid_vectors(root)
     verify_mlkem_kats_with_openssl(root)
+    verify_slhdsa_kats_with_openssl(root)
     return 0
 
 

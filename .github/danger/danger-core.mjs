@@ -2,8 +2,12 @@ export const VPQC_DANGER_CONFIG = {
 	repoName: 'vlang-science/vpqc',
 	knownTopLevelDirs: [
 		'.github',
+		'benchmarks',
 		'bin',
+		'codec',
 		'docs',
+		'envelope',
+		'examples',
 		'hybrid',
 		'migration',
 		'mldsa',
