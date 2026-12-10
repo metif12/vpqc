@@ -10,6 +10,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 prod_mode=0
 autofree_mode=0
 use_slhdsa_openssl=0
+skip_examples=0
+examples_only=0
 gc_strategy=""
 
 for arg in "$@"; do
@@ -23,6 +25,12 @@ for arg in "$@"; do
 		--use-slhdsa-openssl)
 			use_slhdsa_openssl=1
 			;;
+		--skip-examples)
+			skip_examples=1
+			;;
+		--examples-only)
+			examples_only=1
+			;;
 		--use-gc=*)
 			gc_strategy="${arg#--use-gc=}"
 			;;
@@ -35,6 +43,8 @@ Options:
   --autofree              Compile and run tests with -autofree
   --use-gc=STRATEGY       Compile and run tests with -gc STRATEGY
   --use-slhdsa-openssl    Also run OpenSSL 3.5+ SLH-DSA FFI tests (-d vpqc_slhdsa_openssl)
+  --skip-examples         Skip compiling and running examples/*/main.v
+  --examples-only         Only compile and run examples/*/main.v
   -h, --help              Show this help message
 EOF
 			exit 0
@@ -45,6 +55,11 @@ EOF
 			;;
 	esac
 done
+
+if [[ ${examples_only} -eq 1 && ${skip_examples} -eq 1 ]]; then
+	echo "Error: --examples-only cannot be combined with --skip-examples" >&2
+	exit 2
+fi
 
 flags=("-no-parallel")
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -74,11 +89,29 @@ packages=(
 	"mldsa"
 	"slhdsa"
 	"hybrid"
+	"envelope"
+	"codec"
 	"migration"
 )
 
+run_examples() {
+	echo "Compiling and running vpqc examples..."
+	while IFS= read -r -d '' file; do
+		local bin_path="${file%.v}.bin"
+		echo "==> v ${flags[*]} -o ${bin_path} ${file}"
+		VJOBS=1 v "${flags[@]}" -o "${bin_path}" "${file}"
+		"${bin_path}"
+		rm -f "${bin_path}"
+	done < <(find "${ROOT_DIR}/examples" -mindepth 2 -maxdepth 2 -name 'main.v' -print0 | sort -z)
+}
+
 echo "Running vpqc isolation check..."
 python3 "${ROOT_DIR}/tools/check_isolation.py" --root "${ROOT_DIR}"
+
+if [[ ${examples_only} -eq 1 ]]; then
+	run_examples
+	exit 0
+fi
 
 echo "Running vpqc tests sequentially (one package per invocation)..."
 for pkg in "${packages[@]}"; do
@@ -95,4 +128,8 @@ while IFS= read -r -d '' test_binary; do
 	rm -f "${test_binary}"
 done < <(find "${ROOT_DIR}" -type f \( -name '*_test' -o -name '*_test.exe' \) -print0)
 
-echo "All vpqc scoped package tests passed."
+if [[ ${skip_examples} -eq 0 ]]; then
+	run_examples
+fi
+
+echo "All vpqc scoped package tests and examples passed."

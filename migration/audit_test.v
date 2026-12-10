@@ -73,6 +73,8 @@ fn test_scan_directory() {
 	tmp_dir := os.join_path(os.temp_dir(), 'vpqc_migration_scan_test')
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
+	os.mkdir_all(os.join_path(tmp_dir, 'node_modules')) or { panic(err) }
+	os.mkdir_all(os.join_path(tmp_dir, '.git')) or { panic(err) }
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
@@ -83,15 +85,59 @@ fn test_scan_directory() {
 	os.write_file(os.join_path(tmp_dir, 'main.v'), 'import vpqc.mlkem\nimport crypto.ed25519\n') or {
 		panic(err)
 	}
+	// Should be skipped cleanly:
+	os.write_file(os.join_path(tmp_dir, 'node_modules', 'ignored.v'), 'import crypto.rsa\n') or {
+		panic(err)
+	}
+	os.write_file(os.join_path(tmp_dir, '.git', 'ignored.v'), 'import crypto.rsa\n') or {
+		panic(err)
+	}
 
-	report := scan_directory(tmp_dir) or { panic(err) }
+	report := scan_directory(tmp_dir, 100) or { panic(err) }
+	assert report.summary.files_scanned == 2
+	assert report.summary.truncated == false
 	assert report.summary.pqc_standardized == 1
 	assert report.summary.quantum_vulnerable == 1
 	assert report.summary.migration_required == true
+	assert report.findings[0].v_snippet.len > 0
 
-	if _ := scan_directory(os.join_path(tmp_dir, 'nonexistent')) {
+	// Bounded max_files check
+	bounded := scan_directory(tmp_dir, 1) or { panic(err) }
+	assert bounded.summary.files_scanned == 1
+	assert bounded.summary.truncated == true
+
+	if _ := scan_directory(tmp_dir, 0) {
+		assert false, 'max_files <= 0 must return error'
+	}
+	if _ := scan_directory(os.join_path(tmp_dir, 'nonexistent'), 10) {
 		assert false, 'missing directory must return error'
 	}
+}
+
+fn test_scan_directory_skips_symlinks_and_bounds_depth() {
+	tmp_dir := os.join_path(os.temp_dir(), 'vpqc_migration_symlink_depth_test')
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	defer {
+		os.rmdir_all(tmp_dir) or {}
+	}
+
+	os.write_file(os.join_path(tmp_dir, 'root.v'), 'import vpqc.mlkem\n') or { panic(err) }
+	// Self-referential directory symlink cycle must be skipped without infinite recursion.
+	os.symlink(tmp_dir, os.join_path(tmp_dir, 'loop_dir')) or {}
+
+	// Nested directories exceeding max_scan_depth must trigger `truncated = true`.
+	mut deep := tmp_dir
+	for i in 0 .. max_scan_depth + 2 {
+		deep = os.join_path(deep, 'd${i}')
+	}
+	os.mkdir_all(deep) or { panic(err) }
+	os.write_file(os.join_path(deep, 'too_deep.v'), 'import crypto.rsa\n') or { panic(err) }
+
+	report := scan_directory(tmp_dir, 1000) or { panic(err) }
+	assert report.summary.files_scanned == 1
+	assert report.summary.truncated == true
+	assert report.summary.quantum_vulnerable == 0
 }
 
 fn test_rsa_variants_and_non_false_positive_regression() {
