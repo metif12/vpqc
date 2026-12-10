@@ -166,14 +166,21 @@ fn kpke_decrypt(dk_pke []u8, c []u8, p Params) []u8 {
 	}
 
 	mut acc := Poly{}
+	defer {
+		for i in 0 .. p.k {
+			subtle.zeroize_i16(mut s_hat[i][..])
+		}
+		subtle.zeroize_i16(mut acc[..])
+	}
 	for i in 0 .. p.k {
 		u_hat := ntt(u[i])
 		prod := poly_basemul_mont(s_hat[i], u_hat)
 		acc = poly_add(acc, prod)
-		subtle.zeroize_i16(mut s_hat[i][..])
 	}
 	mut w := poly_sub(v, inv_ntt(acc))
+	defer {
+		subtle.zeroize_i16(mut w[..])
+	}
 	m := poly_compress_encode(1, w)
-	subtle.zeroize_i16(mut w[..])
 	return m
 }

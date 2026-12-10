@@ -4,6 +4,7 @@ import crypto.subtle as stdsubtle
 
 #include "@VMODROOT/subtle/wipe.h"
 
+// V `0.5.3` maps `uint` directly to C `size_t` (`typedef size_t __v_uint`), matching `size_t len` in `subtle/wipe.h` without triggering `usize` deprecation warnings.
 fn C.vpqc_explicit_zeroize(ptr voidptr, len uint)
 
 // zeroize overwrites every byte of `buf` with zero using volatile writes and a

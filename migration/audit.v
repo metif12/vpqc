@@ -138,7 +138,9 @@ const pattern_rules = [
 	},
 	// Quantum-vulnerable classical asymmetric primitives (Shor's algorithm)
 	PatternRule{
-		tokens:         ['rsa-2048', 'rsa2048', 'rsa_2048', 'crypto.rsa', 'rsa_pss', 'rsa_pkcs1']
+		tokens:         ['rsa-1024', 'rsa-2048', 'rsa-3072', 'rsa-4096', 'rsa1024', 'rsa2048',
+			'rsa3072', 'rsa4096', 'rsa_1024', 'rsa_2048', 'rsa_3072', 'rsa_4096', 'rsa-oaep', 'rsa_oaep',
+			'rsa-pss', 'rsa_pss', 'rsa-pkcs1', 'rsa_pkcs1', 'crypto.rsa', 'rsaes', 'rsassa', 'rsa']
 		primitive:      'RSA'
 		classification: .quantum_vulnerable
 		nist_reference: 'NIST IR 8547'
@@ -198,6 +200,36 @@ const pattern_rules = [
 	},
 ]
 
+@[inline]
+fn is_ascii_alnum(ch u8) bool {
+	return (ch >= `a` && ch <= `z`) || (ch >= `0` && ch <= `9`)
+}
+
+@[inline]
+fn is_ascii_alpha(ch u8) bool {
+	return ch >= `a` && ch <= `z`
+}
+
+// Matches `tok` inside `lower` with boundary guards for short generic tokens like `rsa`
+// so words such as `universal`, `parse_config`, `cursor`, and `rehearsal` never false-positive.
+fn token_matches(lower string, tok string) bool {
+	if tok != 'rsa' {
+		return lower.contains(tok)
+	}
+	mut pos := 0
+	for {
+		idx := lower.index_after('rsa', pos) or { return false }
+		before_ok := idx == 0 || !is_ascii_alnum(lower[idx - 1])
+		after_idx := idx + 3
+		after_ok := after_idx >= lower.len || !is_ascii_alpha(lower[after_idx])
+		if before_ok && after_ok {
+			return true
+		}
+		pos = idx + 1
+	}
+	return false
+}
+
 // classify_algorithm classifies a single algorithm or import identifier per NIST IR 8547.
 pub fn classify_algorithm(name string) ?AlgorithmAssessment {
 	lower := name.trim_space().to_lower()
@@ -206,7 +238,7 @@ pub fn classify_algorithm(name string) ?AlgorithmAssessment {
 	}
 	for rule in pattern_rules {
 		for tok in rule.tokens {
-			if lower.contains(tok) {
+			if token_matches(lower, tok) {
 				return AlgorithmAssessment{
 					primitive:      rule.primitive
 					classification: rule.classification
@@ -236,7 +268,7 @@ pub fn scan_source_text(source_path string, content string) []Finding {
 				continue
 			}
 			for tok in rule.tokens {
-				if lower.contains(tok) {
+				if token_matches(lower, tok) {
 					matched_primitives[rule.primitive] = true
 					findings << Finding{
 						source:         source_path

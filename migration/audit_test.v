@@ -93,3 +93,27 @@ fn test_scan_directory() {
 		assert false, 'missing directory must return error'
 	}
 }
+
+fn test_rsa_variants_and_non_false_positive_regression() {
+	for tok in ['RSA', 'RSA-1024', 'RSA-3072', 'RSA-4096', 'RSA-OAEP'] {
+		assessment := classify_algorithm(tok) or {
+			assert false, 'expected quantum-vulnerable classification for ${tok}'
+			return
+		}
+		assert assessment.classification == .quantum_vulnerable
+		assert assessment.primitive == 'RSA'
+	}
+
+	// Ensure common English words containing "rsa" substring are NOT misclassified as RSA.
+	for non_crypto in ['universal', 'parse_config', 'cursor', 'rehearsal'] {
+		assert classify_algorithm(non_crypto) == none
+	}
+
+	json_cfg := '{\n  "kex": ["RSA-4096", "ML-KEM-768"],\n  "sig": ["ECDSA", "ML-DSA-65"],\n  "hash": ["SHA-1", "SHA-256"]\n}\n'
+	findings := scan_source_text('config/algorithms.json', json_cfg)
+	report := build_report('mock-json', findings)
+	assert report.summary.quantum_vulnerable >= 2
+	assert report.summary.quantum_weakened >= 1
+	assert report.summary.pqc_standardized >= 2
+	assert report.summary.migration_required == true
+}

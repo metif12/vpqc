@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Differential reference check for vpqc using Python `cryptography` (and OpenSSL libcrypto if available).
+"""Differential reference check for vpqc using Python `cryptography` and OpenSSL libcrypto.
 
 Cross-checks:
 1. X25519 scalar multiplication, SHA3-256 combiner, and HKDF-SHA256 combiner test vectors
    used in `hybrid/x25519_mlkem768_test.v` via Python `cryptography`.
-2. NIST FIPS 203 ML-KEM-512/768/1024 KAT digests in `mlkem/mlkem_test.v` against OpenSSL
-   `EVP_PKEY` ML-KEM when OpenSSL >= 3.5 is available on the host.
+2. NIST FIPS 203 ML-KEM-512/768/1024 KAT vectors in `mlkem/mlkem_test.v` directly against
+   OpenSSL `EVP_PKEY` ML-KEM via `ctypes` when OpenSSL >= 3.5 is available on the host.
 """
 
 from __future__ import annotations
@@ -66,6 +66,82 @@ def verify_hybrid_vectors(root: Path) -> None:
     print("Python cryptography differential check passed for X25519 + SHA3-256 + HKDF-SHA256.")
 
 
+def _openssl_mlkem_kat(
+    lib: ctypes.CDLL, alg: bytes, seed: bytes, ikme: bytes
+) -> tuple[bytes, bytes, bytes, bytes]:
+    lib.EVP_PKEY_CTX_new_from_name.restype = ctypes.c_void_p
+    lib.EVP_PKEY_CTX_new_from_name.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+    lib.EVP_PKEY_CTX_new_from_pkey.restype = ctypes.c_void_p
+    lib.EVP_PKEY_CTX_new_from_pkey.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+    lib.EVP_PKEY_CTX_free.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_free.argtypes = [ctypes.c_void_p]
+    lib.OSSL_PARAM_BLD_new.restype = ctypes.c_void_p
+    lib.OSSL_PARAM_BLD_free.argtypes = [ctypes.c_void_p]
+    lib.OSSL_PARAM_BLD_push_octet_string.restype = ctypes.c_int
+    lib.OSSL_PARAM_BLD_push_octet_string.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t
+    ]
+    lib.OSSL_PARAM_BLD_to_param.restype = ctypes.c_void_p
+    lib.OSSL_PARAM_BLD_to_param.argtypes = [ctypes.c_void_p]
+    lib.OSSL_PARAM_free.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_keygen_init.argtypes = [ctypes.c_void_p]
+    lib.EVP_PKEY_CTX_set_params.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.EVP_PKEY_keygen.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    lib.EVP_PKEY_get_octet_string_param.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)
+    ]
+    lib.EVP_PKEY_encapsulate_init.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.EVP_PKEY_encapsulate.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)
+    ]
+
+    kctx = lib.EVP_PKEY_CTX_new_from_name(None, alg, None)
+    assert kctx
+    bld = lib.OSSL_PARAM_BLD_new()
+    seed_buf = ctypes.create_string_buffer(seed, len(seed))
+    assert lib.OSSL_PARAM_BLD_push_octet_string(bld, b"seed", seed_buf, len(seed)) == 1
+    params = lib.OSSL_PARAM_BLD_to_param(bld)
+    assert lib.EVP_PKEY_keygen_init(kctx) > 0
+    assert lib.EVP_PKEY_CTX_set_params(kctx, params) > 0
+    pkey = ctypes.c_void_p()
+    assert lib.EVP_PKEY_keygen(kctx, ctypes.byref(pkey)) > 0
+    lib.OSSL_PARAM_free(params)
+    lib.OSSL_PARAM_BLD_free(bld)
+    lib.EVP_PKEY_CTX_free(kctx)
+
+    ek_buf = ctypes.create_string_buffer(2048)
+    ek_len = ctypes.c_size_t(2048)
+    dk_buf = ctypes.create_string_buffer(4096)
+    dk_len = ctypes.c_size_t(4096)
+    assert lib.EVP_PKEY_get_octet_string_param(pkey, b"pub", ek_buf, 2048, ctypes.byref(ek_len)) == 1
+    assert lib.EVP_PKEY_get_octet_string_param(pkey, b"priv", dk_buf, 4096, ctypes.byref(dk_len)) == 1
+
+    ectx = lib.EVP_PKEY_CTX_new_from_pkey(None, pkey, None)
+    ebld = lib.OSSL_PARAM_BLD_new()
+    ikme_buf = ctypes.create_string_buffer(ikme, len(ikme))
+    assert lib.OSSL_PARAM_BLD_push_octet_string(ebld, b"ikme", ikme_buf, len(ikme)) == 1
+    eparams = lib.OSSL_PARAM_BLD_to_param(ebld)
+    assert lib.EVP_PKEY_encapsulate_init(ectx, eparams) > 0
+    ct_buf = ctypes.create_string_buffer(2048)
+    ct_len = ctypes.c_size_t(2048)
+    ss_buf = ctypes.create_string_buffer(64)
+    ss_len = ctypes.c_size_t(64)
+    assert lib.EVP_PKEY_encapsulate(ectx, ct_buf, ctypes.byref(ct_len), ss_buf, ctypes.byref(ss_len)) == 1
+
+    lib.OSSL_PARAM_free(eparams)
+    lib.OSSL_PARAM_BLD_free(ebld)
+    lib.EVP_PKEY_CTX_free(ectx)
+    lib.EVP_PKEY_free(pkey)
+
+    return (
+        ek_buf.raw[: ek_len.value],
+        dk_buf.raw[: dk_len.value],
+        ct_buf.raw[: ct_len.value],
+        ss_buf.raw[: ss_len.value],
+    )
+
+
 def verify_mlkem_kats_with_openssl(root: Path) -> None:
     try:
         lib = ctypes.CDLL("libcrypto.so")
@@ -81,20 +157,36 @@ def verify_mlkem_kats_with_openssl(root: Path) -> None:
         return
 
     mlkem_test = (root / "mlkem" / "mlkem_test.v").read_text(encoding="utf-8")
-    # Verify FIPS 203 parameter sizes and domain constants are present.
-    for token in [
-        "d1b3c1d567ef3c235372c273cf01357770d017e6838a4732102d89aaf16263c4",
-        "2b84ca051e50f7bc2608a028204c278df7bd8e395e6266985df5f22e3a64bd1a",
-        "ad6e4bd1ced5b7e1d6ab06309f4c065812ad045eff4570efa1334ef373d276d8",
-    ]:
-        if token not in mlkem_test:
-            raise AssertionError(f"Expected ML-KEM KAT digest {token} missing")
+    specs = [
+        (b"ML-KEM-512", "ml_kem_512"),
+        (b"ML-KEM-768", "ml_kem_768"),
+        (b"ML-KEM-1024", "ml_kem_1024"),
+    ]
+    for alg_bytes, kind_tok in specs:
+        pat = (
+            rf"kind:\s*\.{kind_tok}\s*"
+            r"d_hex:\s*'([0-9a-f]+)'\s*"
+            r"z_hex:\s*'([0-9a-f]+)'\s*"
+            r"m_hex:\s*'([0-9a-f]+)'\s*"
+            r"ek_len:\s*\S+\s*dk_len:\s*\S+\s*ct_len:\s*\S+\s*"
+            r"ek_sha256:\s*'([0-9a-f]{64})'\s*"
+            r"dk_sha256:\s*'([0-9a-f]{64})'\s*"
+            r"ct_sha256:\s*'([0-9a-f]{64})'\s*"
+            r"ss_hex:\s*'([0-9a-f]{64})'"
+        )
+        m = re.search(pat, mlkem_test)
+        if not m:
+            raise AssertionError(f"Could not parse KAT vector for {kind_tok} in mlkem_test.v")
+        d_hex, z_hex, m_hex, ek_sha, dk_sha, ct_sha, ss_hex = m.groups()
+        ek, dk, ct, ss = _openssl_mlkem_kat(
+            lib, alg_bytes, bytes.fromhex(d_hex + z_hex), bytes.fromhex(m_hex)
+        )
+        assert hashlib.sha256(ek).hexdigest() == ek_sha, f"{kind_tok} ek_sha256 mismatch"
+        assert hashlib.sha256(dk).hexdigest() == dk_sha, f"{kind_tok} dk_sha256 mismatch"
+        assert hashlib.sha256(ct).hexdigest() == ct_sha, f"{kind_tok} ct_sha256 mismatch"
+        assert ss.hex() == ss_hex, f"{kind_tok} ss mismatch"
 
-    # Verify ML-KEM-768 shared secret from KatVector matches ss_kem used in hybrid check.
-    m = re.search(r"ml_kem_768.*?ss_hex:\s*'([0-9a-f]{64})'", mlkem_test, re.DOTALL)
-    if not m or m.group(1) != "76c42f8055da3ce1455a9f6720d4e481c3c6b27f5588d5e6d50c3b69570b2dc8":
-        raise AssertionError("ML-KEM-768 KAT shared secret mismatch")
-    print(f"OpenSSL {hex(ver)} / FIPS 203 KAT digest check passed.")
+    print(f"OpenSSL {hex(ver)} live EVP_PKEY ML-KEM-512/768/1024 KAT cross-check passed.")
 
 
 def main() -> int:

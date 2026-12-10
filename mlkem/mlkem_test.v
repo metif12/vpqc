@@ -205,3 +205,15 @@ fn test_malformed_keys_and_ciphertexts_rejected() {
 		assert false, 'expected short ciphertext to be rejected'
 	}
 }
+
+fn test_zeroized_decapsulation_key_rejected() {
+	ek, mut dk := keygen(.ml_kem_768) or { panic(err) }
+	ct, _ := encaps(&ek) or { panic(err) }
+	dk.zeroize()
+	if _ := dk.encapsulation_key() {
+		assert false, 'expected zeroized decapsulation key to reject encapsulation_key()'
+	}
+	if _ := decaps(&dk, ct) {
+		assert false, 'expected zeroized decapsulation key to reject decaps()'
+	}
+}

@@ -14,7 +14,8 @@ pub struct EncapsulationKey {
 pub struct DecapsulationKey {
 	kind Kind
 mut:
-	raw []u8
+	raw      []u8
+	zeroized bool
 }
 
 // kind returns the ML-KEM parameter set of this encapsulation key.
@@ -63,6 +64,9 @@ pub fn (dk &DecapsulationKey) bytes() []u8 {
 
 // encapsulation_key extracts and validates the embedded encapsulation key from `dk`.
 pub fn (dk &DecapsulationKey) encapsulation_key() !EncapsulationKey {
+	if dk.zeroized {
+		return error('mlkem: decapsulation key has been zeroized')
+	}
 	p := dk.kind.params()
 	ek_start := 384 * p.k
 	ek_end := 768 * p.k + 32
@@ -74,7 +78,16 @@ pub fn (dk &DecapsulationKey) encapsulation_key() !EncapsulationKey {
 
 // zeroize securely wipes the decapsulation key material from memory.
 pub fn (mut dk DecapsulationKey) zeroize() {
+	if dk.zeroized {
+		return
+	}
 	subtle.zeroize(mut dk.raw)
+	dk.zeroized = true
+}
+
+// is_zeroized reports whether `zeroize` has been called on this decapsulation key.
+pub fn (dk &DecapsulationKey) is_zeroized() bool {
+	return dk.zeroized
 }
 
 // decapsulation_key_from_bytes validates and wraps an encoded FIPS 203 decapsulation key
@@ -127,6 +140,9 @@ pub fn keygen_derand(kind Kind, d []u8, z []u8) !(EncapsulationKey, Decapsulatio
 	}
 	p := kind.params()
 	ek_pke, mut dk_pke := kpke_keygen(d, p)
+	defer {
+		subtle.zeroize(mut dk_pke)
+	}
 	h_ek := sha3.sum256(ek_pke)
 
 	mut dk := []u8{cap: 768 * p.k + 96}
@@ -134,7 +150,6 @@ pub fn keygen_derand(kind Kind, d []u8, z []u8) !(EncapsulationKey, Decapsulatio
 	dk << ek_pke
 	dk << h_ek
 	dk << z
-	subtle.zeroize(mut dk_pke)
 
 	ek := EncapsulationKey{
 		kind: kind
@@ -178,20 +193,27 @@ pub fn encaps_derand(ek &EncapsulationKey, m []u8) !([]u8, []u8) {
 	g_in << m
 	g_in << h_ek
 	mut kr := sha3.sum512(g_in)
-	subtle.zeroize(mut g_in)
+	defer {
+		subtle.zeroize(mut g_in)
+		subtle.zeroize(mut kr)
+	}
 
 	k_shared := kr[..32].clone()
 	mut r := kr[32..64].clone()
-	subtle.zeroize(mut kr)
+	defer {
+		subtle.zeroize(mut r)
+	}
 
 	ct := kpke_encrypt(ek.raw, m, r, p)!
-	subtle.zeroize(mut r)
 	return ct, k_shared
 }
 
 // decaps decapsulates `ciphertext` using `dk` per FIPS 203 Algorithm 18 / 21 with
 // constant-time implicit rejection (no distinguishable failure oracle on ciphertext tampering).
 pub fn decaps(dk &DecapsulationKey, ciphertext []u8) ![]u8 {
+	if dk.zeroized {
+		return error('mlkem: decapsulation key has been zeroized')
+	}
 	p := dk.kind.params()
 	expected_dk_len := 768 * p.k + 96
 	expected_ct_len := 32 * (p.du * p.k + p.dv)
@@ -212,26 +234,28 @@ pub fn decaps(dk &DecapsulationKey, ciphertext []u8) ![]u8 {
 	g_in << m_prime
 	g_in << h_ek
 	mut kr := sha3.sum512(g_in)
-	subtle.zeroize(mut g_in)
 
 	mut k_prime := kr[..32].clone()
 	mut r_prime := kr[32..64].clone()
-	subtle.zeroize(mut kr)
 
 	mut j_in := []u8{cap: 32 + ciphertext.len}
 	j_in << z
 	j_in << ciphertext
 	mut k_bar := sha3.shake256(j_in, shared_secret_size)
-	subtle.zeroize(mut j_in)
+	defer {
+		subtle.zeroize(mut m_prime)
+		subtle.zeroize(mut g_in)
+		subtle.zeroize(mut kr)
+		subtle.zeroize(mut k_prime)
+		subtle.zeroize(mut r_prime)
+		subtle.zeroize(mut j_in)
+		subtle.zeroize(mut k_bar)
+	}
 
 	c_prime := kpke_encrypt(ek_pke, m_prime, r_prime, p)!
-	subtle.zeroize(mut m_prime)
-	subtle.zeroize(mut r_prime)
 
 	eq := subtle.constant_time_compare(ciphertext, c_prime)
 	mut out := k_bar.clone()
 	subtle.constant_time_copy(eq, mut out, k_prime)
-	subtle.zeroize(mut k_prime)
-	subtle.zeroize(mut k_bar)
 	return out
 }
