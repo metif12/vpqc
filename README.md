@@ -66,7 +66,7 @@ v install https://github.com/vlang-science/vpqc
 | `vpqc.mldsa` | **FIPS 204** (`ML-DSA-44/65/87`) | Pure V wrapper over `x.crypto.mldsa` with key `zeroize` | Yes |
 | `vpqc.slhdsa` | **FIPS 205** (all **12/12** sets) | Pure-V `SHAKE-*` & `SHA2-*` + TreeHash (optional OpenSSL FFI) | Yes (12/12), zero `-lcrypto` |
 | `vpqc.hpke` (default) | **RFC 9180** (`DHKEM(X25519, HKDF-SHA256)`) | Classical RFC 9180 Base mode (`AES-128/256-GCM`, `ChaCha20-Poly1305`), Appendix A.1.1 KAT | Yes |
-| `vpqc.codec` | Bounded raw-key PEM & NIST CSOR OIDs | All 12 FIPS 205 + FIPS 203/204 OIDs + size-capped raw-key PEM | Yes |
+| `vpqc.codec` | Bounded raw-key PEM, DER SPKI & NIST CSOR OIDs | All 12 FIPS 205 + FIPS 203/204 OIDs + size-capped raw-key PEM + strict SPKI DER | Yes |
 | `vpqc.migration` | **NIST IR 8547 / SP 800-227** | Source/`v.mod` + bounded X.509/PEM/CSR/DER OID scanner | Yes |
 
 ### Experimental / Draft / Custom Constructions (Disabled by Default — Opt-In Required)
