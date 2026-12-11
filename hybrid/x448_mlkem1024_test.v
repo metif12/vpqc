@@ -146,4 +146,13 @@ fn test_x448_mlkem1024_rejects_malformed_inputs() {
 	) {
 		assert false, 'all-zero X448 encapsulation component must be rejected'
 	}
+
+	// Corrupted ML-KEM decapsulation key portion (H(ek) hash) must be rejected at decode.
+	mut bad_mlkem_dk := dk.bytes()
+	bad_mlkem_dk[mlkem.dk_size_1024 - 33] ^= 0x01
+	if _ := x448_mlkem1024_decapsulation_key_from_bytes(bad_mlkem_dk,
+		allow_experimental_unaudited: true
+	) {
+		assert false, 'corrupted ML-KEM decapsulation key portion must be rejected'
+	}
 }

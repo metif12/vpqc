@@ -189,9 +189,15 @@ pub fn x448_mlkem1024_decapsulation_key_from_bytes(raw []u8, opts HybridOpts) !X
 	if raw.len != x448_mlkem1024_decapsulation_key_size {
 		return error('hybrid: invalid X448+MLKEM1024 decapsulation key length ${raw.len}, expected ${x448_mlkem1024_decapsulation_key_size}')
 	}
-	x448_sk := raw[mlkem.dk_size_1024..x448_mlkem1024_decapsulation_key_size].clone()
-	x448_pk := x448_public_from_scalar(x448_sk)!
-	mlkem_dk := mlkem.decapsulation_key_from_bytes(.ml_kem_1024, raw[..mlkem.dk_size_1024])!
+	mut x448_sk := raw[mlkem.dk_size_1024..x448_mlkem1024_decapsulation_key_size].clone()
+	x448_pk := x448_public_from_scalar(x448_sk) or {
+		subtle.zeroize(mut x448_sk)
+		return err
+	}
+	mlkem_dk := mlkem.decapsulation_key_from_bytes(.ml_kem_1024, raw[..mlkem.dk_size_1024]) or {
+		subtle.zeroize(mut x448_sk)
+		return err
+	}
 	return X448Mlkem1024DecapsulationKey{
 		mlkem_dk: mlkem_dk
 		x448_sk:  x448_sk

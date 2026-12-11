@@ -1,11 +1,14 @@
 module hybrid
 
+import vpqc.subtle
+
 // Pure-V X448 function (RFC 7748) over GF(2^448 - 2^224 - 1).
 // Radix-2^32 limbs (14 per element) with branchless conditional swaps in
-// the Montgomery ladder; the ladder performs identical field operations
-// for every scalar bit position. V stdlib `x.crypto.curve25519` provides
-// X25519 only, hence this local implementation for the MLKEM1024+X448
-// profile. Not a general-purpose Curve448 public API.
+// the Montgomery ladder and fixed unconditional limb-folding passes in
+// `fe448_reduce` (avoiding secret-dependent branches; formal `dudect`
+// side-channel verification is still pending). V stdlib `x.crypto.curve25519`
+// provides X25519 only, hence this local implementation for the
+// MLKEM1024+X448 profile. Not a general-purpose Curve448 public API.
 
 const fe448_prime_limbs = [u32(0xffffffff), 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 	0xffffffff, 0xfffffffe, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff]
@@ -33,35 +36,32 @@ fn fe448_from_u64(v u64) Fe448 {
 }
 
 // fe448_reduce folds a wide (base 2^32, up to 30 limbs) value modulo
-// p = 2^448 - 2^224 - 1 using 2^448 == 2^224 + 1 (mod p), then applies a
-// branchless conditional subtraction of p.
+// p = 2^448 - 2^224 - 1 using 2^448 == 2^224 + 1 (mod p) in a fixed,
+// unconditional number of passes (avoiding secret-dependent branches;
+// formal `dudect` side-channel verification is still pending), then
+// applies a branchless conditional subtraction of p.
 fn fe448_reduce(mut x [30]u64) Fe448 {
 	for _ in 0 .. 4 {
 		// Carry-propagate to canonical base-2^32 limbs.
 		for i in 0 .. 29 {
 			carry := x[i] >> 32
-			if carry != 0 {
-				x[i] &= 0xffffffff
-				x[i + 1] += carry
-			}
-		}
-		mut any_high := u64(0)
-		for i in 14 .. 30 {
-			any_high |= x[i]
-		}
-		if any_high == 0 {
-			break
+			x[i] &= 0xffffffff
+			x[i + 1] += carry
 		}
 		// Term d_i * 2^(32i) (i >= 14) is congruent to
 		// d_i * 2^(32(i-14)) + d_i * 2^(32(i-7)) (mod p).
 		for i := 29; i >= 14; i-- {
 			v := x[i]
-			if v != 0 {
-				x[i - 14] += v
-				x[i - 7] += v
-				x[i] = 0
-			}
+			x[i - 14] += v
+			x[i - 7] += v
+			x[i] = 0
 		}
+	}
+	// Final carry propagation so limbs 0..13 are canonical in [0, 2^32).
+	for i in 0 .. 13 {
+		carry := x[i] >> 32
+		x[i] &= 0xffffffff
+		x[i + 1] += carry
 	}
 	mut r := Fe448{}
 	for i in 0 .. 14 {
@@ -178,6 +178,9 @@ fn fe448_decode_u(u []u8) Fe448 {
 // all-zero outputs (small-order points). Input lengths are checked by callers.
 fn x448_ladder(k []u8, u []u8) []u8 {
 	mut scalar := k.clone()
+	defer {
+		subtle.zeroize(mut scalar)
+	}
 	scalar[0] &= 252
 	scalar[55] |= 128
 	// Scalar bits, little-endian bit t = (scalar[t/8] >> (t%8)) & 1.
