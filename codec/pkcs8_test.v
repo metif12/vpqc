@@ -107,3 +107,148 @@ fn test_pkcs8_rejects_malformed_input() {
 		assert false, 'parse_pkcs8 must reject oversized input'
 	}
 }
+
+fn wrap_pkcs8_raw_inner(alg AlgorithmId, inner []u8) []u8 {
+	info := oid_info(alg)
+	mut body := der_tlv(0x02, [u8(0x00)])
+	body << der_seq(encode_oid_tlv(info.oid))
+	body << der_tlv(0x04, inner)
+	return der_seq(body)
+}
+
+fn extract_pkcs8_inner(der []u8) []u8 {
+	body := tlv_content(der, 0, 0x30, 'SEQUENCE') or { panic(err) }
+	mut pos := tlv_total_len(body, 0) or { panic(err) }
+	pos += tlv_total_len(body, pos) or { panic(err) }
+	return tlv_content(body, pos, 0x04, 'OCTET STRING') or { panic(err) }
+}
+
+fn test_pkcs8_choice_arms_seed_expanded_and_both() {
+	for alg in [AlgorithmId.ml_kem_512, .ml_kem_768, .ml_kem_1024, .ml_dsa_44, .ml_dsa_65, .ml_dsa_87] {
+		full := patterned_pkcs8_key(alg)
+
+		// 1. seed [0] IMPLICIT OCTET STRING (tag 0x80)
+		seed_only := Pkcs8Key{
+			algorithm:   alg
+			seed:        full.seed
+			private_key: []u8{}
+		}
+		der_seed := encode_pkcs8(seed_only) or { panic(err) }
+		inner_seed := extract_pkcs8_inner(der_seed)
+		assert inner_seed.len > 0 && inner_seed[0] == 0x80, 'seed-only must encode tag 0x80'
+		parsed_seed := parse_pkcs8(der_seed) or { panic(err) }
+		assert parsed_seed.algorithm == alg
+		assert parsed_seed.seed == full.seed
+		assert parsed_seed.private_key.len == 0
+
+		// 2. expandedKey OCTET STRING (tag 0x04)
+		expanded_only := Pkcs8Key{
+			algorithm:   alg
+			seed:        []u8{}
+			private_key: full.private_key
+		}
+		der_exp := encode_pkcs8(expanded_only) or { panic(err) }
+		inner_exp := extract_pkcs8_inner(der_exp)
+		assert inner_exp.len > 0 && inner_exp[0] == 0x04, 'expandedKey-only must encode tag 0x04'
+		parsed_exp := parse_pkcs8(der_exp) or { panic(err) }
+		assert parsed_exp.algorithm == alg
+		assert parsed_exp.seed.len == 0
+		assert parsed_exp.private_key == full.private_key
+
+		// 3. both SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING } (tag 0x30)
+		der_both := encode_pkcs8(full) or { panic(err) }
+		inner_both := extract_pkcs8_inner(der_both)
+		assert inner_both.len > 0 && inner_both[0] == 0x30, 'both must encode tag 0x30'
+		parsed_both := parse_pkcs8(der_both) or { panic(err) }
+		assert parsed_both.algorithm == alg
+		assert parsed_both.seed == full.seed
+		assert parsed_both.private_key == full.private_key
+	}
+}
+
+fn test_pkcs8_choice_rejects_malformed_and_wrong_lengths() {
+	for alg in [AlgorithmId.ml_kem_768, .ml_dsa_65] {
+		full := patterned_pkcs8_key(alg)
+
+		// Empty seed and empty private_key on encode.
+		if _ := encode_pkcs8(Pkcs8Key{
+			algorithm: alg
+		}) {
+			assert false, 'encode_pkcs8 must reject empty seed and empty private_key'
+		}
+
+		// seed [0] wrong lengths on encode and parse.
+		if _ := encode_pkcs8(Pkcs8Key{
+			algorithm: alg
+			seed:      full.seed[..full.seed.len - 1]
+		}) {
+			assert false, 'encode_pkcs8 must reject short seed-only'
+		}
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_tlv(0x80, []u8{}))) {
+			assert false, 'parse_pkcs8 must reject empty seed [0]'
+		}
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_tlv(0x80, full.seed[..full.seed.len - 1]))) {
+			assert false, 'parse_pkcs8 must reject short seed [0]'
+		}
+		mut oversized_seed := full.seed.clone()
+		oversized_seed << u8(0x00)
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_tlv(0x80, oversized_seed))) {
+			assert false, 'parse_pkcs8 must reject oversized seed [0]'
+		}
+		mut trailing_seed := der_tlv(0x80, full.seed)
+		trailing_seed << u8(0x00)
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, trailing_seed)) {
+			assert false, 'parse_pkcs8 must reject trailing bytes after seed [0]'
+		}
+
+		// expandedKey wrong lengths on encode and parse.
+		if _ := encode_pkcs8(Pkcs8Key{
+			algorithm:   alg
+			private_key: full.private_key[..full.private_key.len - 1]
+		}) {
+			assert false, 'encode_pkcs8 must reject short expandedKey-only'
+		}
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_tlv(0x04, []u8{}))) {
+			assert false, 'parse_pkcs8 must reject empty expandedKey'
+		}
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_tlv(0x04, full.private_key[..full.private_key.len - 1]))) {
+			assert false, 'parse_pkcs8 must reject short expandedKey'
+		}
+		mut trailing_exp := der_tlv(0x04, full.private_key)
+		trailing_exp << u8(0x00)
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, trailing_exp)) {
+			assert false, 'parse_pkcs8 must reject trailing bytes after expandedKey'
+		}
+
+		// both CHOICE wrong lengths / empty element / trailing element on parse.
+		mut empty_seed_both := der_tlv(0x04, []u8{})
+		empty_seed_both << der_tlv(0x04, full.private_key)
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_seq(empty_seed_both))) {
+			assert false, 'parse_pkcs8 must reject both with empty seed'
+		}
+		mut empty_priv_both := der_tlv(0x04, full.seed)
+		empty_priv_both << der_tlv(0x04, []u8{})
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_seq(empty_priv_both))) {
+			assert false, 'parse_pkcs8 must reject both with empty expandedKey'
+		}
+		mut short_priv_both := der_tlv(0x04, full.seed)
+		short_priv_both << der_tlv(0x04, full.private_key[..full.private_key.len - 1])
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_seq(short_priv_both))) {
+			assert false, 'parse_pkcs8 must reject both with short expandedKey'
+		}
+		mut extra_elem_both := der_tlv(0x04, full.seed)
+		extra_elem_both << der_tlv(0x04, full.private_key)
+		extra_elem_both << der_tlv(0x04, [u8(0x01)])
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_seq(extra_elem_both))) {
+			assert false, 'parse_pkcs8 must reject both with trailing SEQUENCE element'
+		}
+
+		// Empty inner privateKey and unsupported CHOICE tag.
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, []u8{})) {
+			assert false, 'parse_pkcs8 must reject empty privateKey OCTET STRING'
+		}
+		if _ := parse_pkcs8(wrap_pkcs8_raw_inner(alg, der_tlv(0x81, full.seed))) {
+			assert false, 'parse_pkcs8 must reject unsupported CHOICE tag 0x81'
+		}
+	}
+}
