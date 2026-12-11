@@ -95,3 +95,60 @@ fn test_spki_rejects_malformed_input() {
 		assert false, 'parse_spki must reject oversized input'
 	}
 }
+
+fn test_spki_rejects_non_canonical_der_lengths() {
+	// Short length encoded in long form: 0x81 0x20 (32 < 128).
+	mut short_long := [u8(0x30), 0x81, 0x20]
+	short_long << []u8{len: 32}
+	if _, _ := parse_spki(short_long) {
+		assert false, 'parse_spki must reject non-canonical 0x81 0x20 length'
+	}
+	if _, _ := der_length([u8(0x81), 0x20], 0) {
+		assert false, 'der_length must reject non-canonical 0x81 0x20 length'
+	}
+
+	// Leading zero byte in long form: 0x82 0x00 0x20.
+	mut leading_zero := [u8(0x30), 0x82, 0x00, 0x20]
+	leading_zero << []u8{len: 32}
+	if _, _ := parse_spki(leading_zero) {
+		assert false, 'parse_spki must reject non-canonical 0x82 0x00 0x20 length'
+	}
+	if _, _ := der_length([u8(0x82), 0x00, 0x20], 0) {
+		assert false, 'der_length must reject non-canonical 0x82 0x00 0x20 length'
+	}
+
+	// Indefinite length: 0x80.
+	if _, _ := parse_spki([u8(0x30), 0x80, 0x05, 0x00, 0x00, 0x00]) {
+		assert false, 'parse_spki must reject indefinite 0x80 length'
+	}
+	if _, _ := der_length([u8(0x80)], 0) {
+		assert false, 'der_length must reject indefinite 0x80 length'
+	}
+}
+
+fn test_spki_rejects_oversized_oid_subidentifier() {
+	// 0x81 0x80 0x80 0x80 0x80 0x00 = 2^35 (overflows 31-bit signed int on final byte).
+	if _ := decode_oid_content([u8(0x60), 0x81, 0x80, 0x80, 0x80, 0x80, 0x00]) {
+		assert false, 'decode_oid_content must reject 0x81 0x80 0x80 0x80 0x80 0x00 without overflow'
+	}
+	// 0x88 0x80 0x80 0x80 0x00 = 2^31 (just past i32 max).
+	if _ := decode_oid_content([u8(0x60), 0x88, 0x80, 0x80, 0x80, 0x00]) {
+		assert false, 'decode_oid_content must reject 0x88 0x80 0x80 0x80 0x00 without overflow'
+	}
+	// Continuation loop overflow: 7-byte subidentifier.
+	if _ := decode_oid_content([u8(0x60), 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]) {
+		assert false, 'decode_oid_content must reject 7-byte OID subidentifier'
+	}
+	// End-to-end parse_spki with crafted oversized OID subidentifier.
+	oid_tlv := [u8(0x06), 0x07, 0x60, 0x81, 0x80, 0x80, 0x80, 0x80, 0x00]
+	alg_seq := der_seq(oid_tlv)
+	mut spki_body := alg_seq.clone()
+	spki_body << der_bitstr([]u8{len: 32})
+	spki := der_seq(spki_body)
+	if _, _ := parse_spki(spki) {
+		assert false, 'parse_spki must reject crafted oversized OID subidentifier'
+	}
+	// Boundary: 0x87 0xff 0xff 0xff 0x7f = 0x7fffffff must decode cleanly without overflow.
+	max_valid := decode_oid_content([u8(0x60), 0x87, 0xff, 0xff, 0xff, 0x7f]) or { panic(err) }
+	assert max_valid == '2.16.2147483647'
+}

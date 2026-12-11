@@ -143,20 +143,23 @@ fn decode_oid_content(content []u8) !string {
 		if content[i] == 0x80 {
 			return error('codec: non-canonical OID subidentifier')
 		}
-		mut val := 0
-		for i < content.len && int(content[i]) >= 0x80 {
-			val = val * 128 + (int(content[i]) & 0x7f)
-			i++
-			if val > 0x3fffffff {
+		mut val := u64(0)
+		for i < content.len && content[i] >= 0x80 {
+			if val > u64(0x00ffffff) {
 				return error('codec: OID subidentifier overflow')
 			}
+			val = val * 128 + u64(content[i] & 0x7f)
+			i++
 		}
 		if i >= content.len {
 			return error('codec: truncated OID subidentifier')
 		}
-		val = val * 128 + int(content[i])
+		if val > u64(0x00ffffff) {
+			return error('codec: OID subidentifier overflow')
+		}
+		val = val * 128 + u64(content[i])
 		i++
-		parts << val
+		parts << int(val)
 	}
 	mut s := ''
 	for idx, p in parts {
