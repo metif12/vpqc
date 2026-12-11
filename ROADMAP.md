@@ -31,7 +31,7 @@
 
 ## `v0.3.0` — Extended Interoperability & Side-Channel Tooling
 
-- [ ] ASN.1 DER SubjectPublicKeyInfo (SPKI) and PKCS#8 wrappers for IETF LAMPS OIDs.
+- [x] ASN.1 DER SubjectPublicKeyInfo (SPKI) and PKCS#8 wrappers for IETF LAMPS OIDs.
 - [ ] `SecP256r1MLKEM768` hybrid KEM profile alongside `X25519MLKEM768`.
 - [ ] Pure-V `SLH-DSA-SHA2-128f/128s` alongside `SHAKE-128f/128s`.
 - [ ] Formal constant-time / `ctgrind` taint check job in CI.
