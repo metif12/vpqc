@@ -76,6 +76,7 @@ v install https://github.com/vlang-science/vpqc
 | `vpqc.hpke` PQ suites (`0x0041`, `0x647a`) | **Draft (`draft-ietf-hpke-pq` / X-Wing)** — NOT finalized in RFC 9180 | `allow_experimental_unaudited: true` |
 | `vpqc.hybrid` (`X25519MLKEM768`) | **Draft / Custom** (X-Wing `ct_T \|\| pk_T` + custom `vpqc-x25519-mlkem768-v1`) | `allow_experimental_unaudited: true` |
 | `vpqc.hybrid` (`SecP256r1MLKEM768`) | **Draft / Custom** (TLS group `0x11eb` / RFC 10024: `pk_p256 \|\| ek_mlkem768`, `ct_p256 \|\| ct_mlkem768`, 64B `ss_p256 \|\| ss_mlkem`; optional custom combiners) | `allow_experimental_unaudited: true` |
+| `vpqc.hybrid` (`X448MLKEM1024`) | **Custom** (pure-V RFC 7748 X448 + ML-KEM-1024, custom `vpqc-x448-mlkem1024-v1` combiner) | `allow_experimental_unaudited: true` |
 | `vpqc.hybrid` (`Ed25519+ML-DSA-65`) | **Custom** (`vpqc-ed25519-mldsa65-v1` — NOT IETF LAMPS composite-sigs) | `allow_experimental_unaudited: true` |
 | `vpqc.envelope` (`VPQC` v1 KEM-DEM) | **Custom wire format** (not CMS RFC 5652 / COSE RFC 9052) | `allow_experimental_unaudited: true` |
 

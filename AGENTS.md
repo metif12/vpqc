@@ -35,7 +35,7 @@ cryptographic boundary** of the Vlang Science ecosystem (`ADR-001`, `ADR-004`).
 | `mldsa/` | Pure-V FIPS 204 wrapper over `x.crypto.mldsa` (`ML-DSA-44`, `65`, `87`) | Enforces `context.len <= 255`, length checks, `zeroize` |
 | `slhdsa/` | Pure-V FIPS 205 (all 12 variants) + optional OpenSSL FFI | Paired `_d_` / `_notd_` files; zero `-lcrypto` by default |
 | `hpke/` | RFC 9180 `DHKEM(X25519, HKDF-SHA256)` + opt-in `draft-ietf-hpke-pq` | Default `0x0020`; PQ suites gated via `allow_experimental_unaudited: true` |
-| `hybrid/` | Experimental `X25519MLKEM768`, `SecP256r1MLKEM768` & `Ed25519+ML-DSA-65` | Gated behind `allow_experimental_unaudited: true` |
+| `hybrid/` | Experimental `X25519MLKEM768`, `SecP256r1MLKEM768`, `X448MLKEM1024` & `Ed25519+ML-DSA-65` | Gated behind `allow_experimental_unaudited: true` |
 | `envelope/` | Experimental custom `VPQC` v1 KEM-DEM envelope | Gated behind `allow_experimental_unaudited: true` |
 | `codec/` | Bounded raw-key PEM armor & NIST PQC CSOR OID catalog | Enforces strict input/payload size caps |
 | `migration/` | NIST IR 8547 / SP 800-227 inventory + X.509/PEM/CSR/DER scanner | Bounded `scan_directory` + V remediation snippets |
