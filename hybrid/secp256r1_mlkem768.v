@@ -8,7 +8,7 @@ import vpqc.mlkem
 import vpqc.subtle
 
 // secp256r1_mlkem768_tls_named_group is the TLS 1.3 hybrid group code point
-// (0x11eb) for SecP256r1MLKEM768 per draft-ietf-tls-hybrid-design.
+// (0x11eb) for SecP256r1MLKEM768 per draft-ietf-tls-ecdhe-mlkem / RFC 10024.
 pub const secp256r1_mlkem768_tls_named_group = u16(0x11eb)
 
 // secp256r1_public_key_size is the uncompressed P-256 point length in bytes (65).
@@ -18,23 +18,48 @@ pub const secp256r1_public_key_size = 65
 pub const secp256r1_private_key_size = 32
 
 // secp256r1_mlkem768_encapsulation_key_size is the hybrid encapsulation key
-// length (`ek_mlkem768 || pk_p256`, 1184 + 65 = 1249 bytes).
-pub const secp256r1_mlkem768_encapsulation_key_size = mlkem.ek_size_768 + secp256r1_public_key_size
+// length (`pk_p256 || ek_mlkem768`, 65 + 1184 = 1249 bytes).
+pub const secp256r1_mlkem768_encapsulation_key_size = secp256r1_public_key_size + mlkem.ek_size_768
 
 // secp256r1_mlkem768_decapsulation_key_size is the hybrid decapsulation key
-// length (`dk_mlkem768 || sk_p256`, 2400 + 32 = 2432 bytes).
-pub const secp256r1_mlkem768_decapsulation_key_size = mlkem.dk_size_768 + secp256r1_private_key_size
+// length (`sk_p256 || dk_mlkem768`, 32 + 2400 = 2432 bytes).
+pub const secp256r1_mlkem768_decapsulation_key_size = secp256r1_private_key_size + mlkem.dk_size_768
 
 // secp256r1_mlkem768_ciphertext_size is the hybrid ciphertext length
-// (`ct_mlkem768 || ct_p256`, 1088 + 65 = 1153 bytes).
-pub const secp256r1_mlkem768_ciphertext_size = mlkem.ct_size_768 + secp256r1_public_key_size
+// (`ct_p256 || ct_mlkem768`, 65 + 1088 = 1153 bytes).
+pub const secp256r1_mlkem768_ciphertext_size = secp256r1_public_key_size + mlkem.ct_size_768
 
-// secp256r1_mlkem768_label is the custom domain-separation label for the
-// vpqc SecP256r1MLKEM768 standalone KEM combiner (26 bytes).
+// secp256r1_mlkem768_shared_secret_size is the TLS 1.3 SecP256r1MLKEM768
+// concatenated shared secret length (`ss_p256 || ss_mlkem`, 32 + 32 = 64 bytes).
+pub const secp256r1_mlkem768_shared_secret_size = secp256r1_private_key_size +
+	mlkem.shared_secret_size
+
+// secp256r1_mlkem768_label is the custom domain-separation label for optional
+// vpqc SecP256r1MLKEM768 HKDF-SHA256 standalone KEM derivation (26 bytes).
 pub const secp256r1_mlkem768_label = 'vpqc-secp256r1-mlkem768-v1'
 
+// SecP256r1CombinerMode selects the shared-secret output format for SecP256r1MLKEM768.
+// `.tls_concat` (default) returns the 64-byte `ss_p256 || ss_mlkem` per draft-ietf-tls-ecdhe-mlkem / RFC 10024.
+// `.sha3_256` and `.hkdf_sha256` are optional custom 32-byte standalone KEM combiners.
+pub enum SecP256r1CombinerMode {
+	tls_concat
+	sha3_256
+	hkdf_sha256
+}
+
+// SecP256r1CombinerOpts configures SecP256r1MLKEM768 shared-secret derivation and explicit opt-in.
+// Callers MUST pass `allow_experimental_unaudited: true` explicitly.
+@[params]
+pub struct SecP256r1CombinerOpts {
+pub:
+	mode                         SecP256r1CombinerMode = .tls_concat
+	salt                         []u8
+	info                         string
+	allow_experimental_unaudited bool
+}
+
 // SecP256r1Mlkem768EncapsulationKey holds a validated SecP256r1MLKEM768 public
-// encapsulation key (`ek_mlkem768 || pk_p256`, 1249 bytes).
+// encapsulation key (`pk_p256 || ek_mlkem768`, 1249 bytes).
 // EXPERIMENTAL / DRAFT: requires `allow_experimental_unaudited: true`.
 pub struct SecP256r1Mlkem768EncapsulationKey {
 	mlkem_ek mlkem.EncapsulationKey
@@ -43,7 +68,7 @@ pub struct SecP256r1Mlkem768EncapsulationKey {
 }
 
 // SecP256r1Mlkem768DecapsulationKey holds a SecP256r1MLKEM768 private
-// decapsulation key (`dk_mlkem768 || sk_p256`, 2432 bytes).
+// decapsulation key (`sk_p256 || dk_mlkem768`, 2432 bytes).
 // EXPERIMENTAL / DRAFT: requires `allow_experimental_unaudited: true`.
 pub struct SecP256r1Mlkem768DecapsulationKey {
 mut:
@@ -78,36 +103,27 @@ fn p256_shared(scalar []u8, peer_pk []u8) ![]u8 {
 	return secp256_shared_secret(scalar, peer_pk)
 }
 
-fn secp256_combine(ss_mlkem []u8, ss_p256 []u8, ct_p256 []u8, pk_p256 []u8, opts CombinerOpts) ![]u8 {
+fn secp256_combine(ss_p256 []u8, ss_mlkem []u8, opts SecP256r1CombinerOpts) ![]u8 {
 	return match opts.mode {
-		.xwing_sha3_256 {
-			// Custom vpqc adaptation of the X-Wing binding formula to the
-			// P-256 suite; this is NOT the X-Wing construction itself.
-			mut xwing_in := []u8{cap: ss_mlkem.len + ss_p256.len + ct_p256.len + pk_p256.len +
-				secp256r1_mlkem768_label.len}
-			xwing_in << ss_mlkem
-			xwing_in << ss_p256
-			xwing_in << ct_p256
-			xwing_in << pk_p256
-			xwing_in << secp256r1_mlkem768_label.bytes()
-			defer {
-				subtle.zeroize(mut xwing_in)
-			}
-			sha3.sum256(xwing_in)
+		.tls_concat {
+			mut out := []u8{cap: ss_p256.len + ss_mlkem.len}
+			out << ss_p256
+			out << ss_mlkem
+			out
 		}
 		.sha3_256 {
-			mut ikm := []u8{cap: ss_mlkem.len + ss_p256.len}
-			ikm << ss_mlkem
+			mut ikm := []u8{cap: ss_p256.len + ss_mlkem.len}
 			ikm << ss_p256
+			ikm << ss_mlkem
 			defer {
 				subtle.zeroize(mut ikm)
 			}
 			sha3.sum256(ikm)
 		}
 		.hkdf_sha256 {
-			mut ikm := []u8{cap: ss_mlkem.len + ss_p256.len}
-			ikm << ss_mlkem
+			mut ikm := []u8{cap: ss_p256.len + ss_mlkem.len}
 			ikm << ss_p256
+			ikm << ss_mlkem
 			defer {
 				subtle.zeroize(mut ikm)
 			}
@@ -117,7 +133,14 @@ fn secp256_combine(ss_mlkem []u8, ss_p256 []u8, ct_p256 []u8, pk_p256 []u8, opts
 	}
 }
 
-// bytes returns a copy of the 1249-byte encoded encapsulation key (`ek_mlkem768 || pk_p256`).
+fn validate_secp256r1_ek(ek &SecP256r1Mlkem768EncapsulationKey) ! {
+	if ek.raw.len != secp256r1_mlkem768_encapsulation_key_size {
+		return error('hybrid: invalid SecP256r1MLKEM768 encapsulation key length ${ek.raw.len}')
+	}
+	p256_validate_peer(ek.p256_pk)!
+}
+
+// bytes returns a copy of the 1249-byte encoded encapsulation key (`pk_p256 || ek_mlkem768`).
 pub fn (ek &SecP256r1Mlkem768EncapsulationKey) bytes() []u8 {
 	return ek.raw.clone()
 }
@@ -128,16 +151,16 @@ pub fn (ek &SecP256r1Mlkem768EncapsulationKey) equal(other &SecP256r1Mlkem768Enc
 }
 
 // secp256r1_mlkem768_encapsulation_key_from_bytes validates and decodes a
-// 1249-byte SecP256r1MLKEM768 encapsulation key, including P-256 point
-// validation. Requires `allow_experimental_unaudited: true`.
+// 1249-byte SecP256r1MLKEM768 encapsulation key (`pk_p256 || ek_mlkem768`),
+// including P-256 point validation. Requires `allow_experimental_unaudited: true`.
 pub fn secp256r1_mlkem768_encapsulation_key_from_bytes(raw []u8, opts HybridOpts) !SecP256r1Mlkem768EncapsulationKey {
 	require_experimental_kem(opts.allow_experimental_unaudited, 'secp256r1_mlkem768_encapsulation_key_from_bytes')!
 	if raw.len != secp256r1_mlkem768_encapsulation_key_size {
 		return error('hybrid: invalid SecP256r1MLKEM768 encapsulation key length ${raw.len}, expected ${secp256r1_mlkem768_encapsulation_key_size}')
 	}
-	p256_bytes := raw[mlkem.ek_size_768..secp256r1_mlkem768_encapsulation_key_size]
+	p256_bytes := raw[..secp256r1_public_key_size]
 	p256_validate_peer(p256_bytes)!
-	mlkem_ek := mlkem.encapsulation_key_from_bytes(.ml_kem_768, raw[..mlkem.ek_size_768])!
+	mlkem_ek := mlkem.encapsulation_key_from_bytes(.ml_kem_768, raw[secp256r1_public_key_size..secp256r1_mlkem768_encapsulation_key_size])!
 	return SecP256r1Mlkem768EncapsulationKey{
 		mlkem_ek: mlkem_ek
 		p256_pk:  p256_bytes.clone()
@@ -145,7 +168,7 @@ pub fn secp256r1_mlkem768_encapsulation_key_from_bytes(raw []u8, opts HybridOpts
 	}
 }
 
-// bytes returns a copy of the 2432-byte encoded decapsulation key (`dk_mlkem768 || sk_p256`).
+// bytes returns a copy of the 2432-byte encoded decapsulation key (`sk_p256 || dk_mlkem768`).
 // Call `subtle.zeroize(mut b)` on the returned slice after serialization.
 pub fn (dk &SecP256r1Mlkem768DecapsulationKey) bytes() []u8 {
 	return dk.raw.clone()
@@ -156,11 +179,11 @@ pub fn (dk &SecP256r1Mlkem768DecapsulationKey) encapsulation_key() !SecP256r1Mlk
 	if dk.zeroized {
 		return error('hybrid: SecP256r1MLKEM768 decapsulation key has been zeroized')
 	}
-	mlkem_ek := dk.mlkem_dk.encapsulation_key()!
 	p256_pk := p256_public_from_scalar(dk.p256_sk)!
+	mlkem_ek := dk.mlkem_dk.encapsulation_key()!
 	mut raw := []u8{cap: secp256r1_mlkem768_encapsulation_key_size}
-	raw << mlkem_ek.bytes()
 	raw << p256_pk
+	raw << mlkem_ek.bytes()
 	return SecP256r1Mlkem768EncapsulationKey{
 		mlkem_ek: mlkem_ek
 		p256_pk:  p256_pk
@@ -181,22 +204,39 @@ pub fn (mut dk SecP256r1Mlkem768DecapsulationKey) zeroize() {
 }
 
 // secp256r1_mlkem768_decapsulation_key_from_bytes validates and decodes a
-// 2432-byte SecP256r1MLKEM768 decapsulation key. The P-256 scalar is
-// range-checked to [1, n-1]. Requires `allow_experimental_unaudited: true`.
+// 2432-byte SecP256r1MLKEM768 decapsulation key (`sk_p256 || dk_mlkem768`).
+// The P-256 scalar is range-checked to [1, n-1]. Requires `allow_experimental_unaudited: true`.
 pub fn secp256r1_mlkem768_decapsulation_key_from_bytes(raw []u8, opts HybridOpts) !SecP256r1Mlkem768DecapsulationKey {
 	require_experimental_kem(opts.allow_experimental_unaudited, 'secp256r1_mlkem768_decapsulation_key_from_bytes')!
 	if raw.len != secp256r1_mlkem768_decapsulation_key_size {
 		return error('hybrid: invalid SecP256r1MLKEM768 decapsulation key length ${raw.len}, expected ${secp256r1_mlkem768_decapsulation_key_size}')
 	}
-	p256_sk := raw[mlkem.dk_size_768..secp256r1_mlkem768_decapsulation_key_size].clone()
-	p256_pk := p256_public_from_scalar(p256_sk)!
-	mlkem_dk := mlkem.decapsulation_key_from_bytes(.ml_kem_768, raw[..mlkem.dk_size_768])!
+	mut p256_sk := raw[..secp256r1_private_key_size].clone()
+	p256_pk := p256_public_from_scalar(p256_sk) or {
+		subtle.zeroize(mut p256_sk)
+		return err
+	}
+	mlkem_dk := mlkem.decapsulation_key_from_bytes(.ml_kem_768, raw[secp256r1_private_key_size..secp256r1_mlkem768_decapsulation_key_size]) or {
+		subtle.zeroize(mut p256_sk)
+		return err
+	}
 	return SecP256r1Mlkem768DecapsulationKey{
 		mlkem_dk: mlkem_dk
 		p256_sk:  p256_sk
 		p256_pk:  p256_pk
 		raw:      raw.clone()
 	}
+}
+
+fn secp256_draw_valid_scalar(context string) ![]u8 {
+	for _ in 0 .. 4 {
+		mut candidate := rand.bytes(secp256r1_private_key_size)!
+		if secp256_scalar_valid(candidate) {
+			return candidate
+		}
+		subtle.zeroize(mut candidate)
+	}
+	return error('hybrid: failed to draw a valid P-256 scalar for ${context}')
 }
 
 // secp256r1_mlkem768_keygen generates a fresh SecP256r1MLKEM768 hybrid keypair
@@ -206,23 +246,15 @@ pub fn secp256r1_mlkem768_keygen(opts HybridOpts) !(SecP256r1Mlkem768Encapsulati
 	require_experimental_kem(opts.allow_experimental_unaudited, 'secp256r1_mlkem768_keygen')!
 	mut d := rand.bytes(mlkem.seed_d_size)!
 	mut z := rand.bytes(mlkem.seed_z_size)!
+	mut p256_sk := secp256_draw_valid_scalar('SecP256r1MLKEM768 keygen')!
 	defer {
 		subtle.zeroize(mut d)
 		subtle.zeroize(mut z)
-	}
-	// Retry on the negligible chance a random scalar falls outside [1, n-1].
-	for _ in 0 .. 4 {
-		mut p256_sk := rand.bytes(secp256r1_private_key_size)!
-		ek, dk := secp256r1_mlkem768_keygen_derand(d, z, p256_sk,
-			allow_experimental_unaudited: true
-		) or {
-			subtle.zeroize(mut p256_sk)
-			continue
-		}
 		subtle.zeroize(mut p256_sk)
-		return ek, dk
 	}
-	return error('hybrid: failed to draw a valid P-256 scalar for SecP256r1MLKEM768 keygen')
+	return secp256r1_mlkem768_keygen_derand(d, z, p256_sk,
+		allow_experimental_unaudited: true
+	)
 }
 
 // secp256r1_mlkem768_keygen_derand deterministically derives a
@@ -235,13 +267,13 @@ pub fn secp256r1_mlkem768_keygen_derand(d []u8, z []u8, p256_sk []u8, opts Hybri
 	mlkem_ek, mlkem_dk := mlkem.keygen_derand(.ml_kem_768, d, z)!
 
 	mut ek_raw := []u8{cap: secp256r1_mlkem768_encapsulation_key_size}
-	ek_raw << mlkem_ek.bytes()
 	ek_raw << p256_pk
+	ek_raw << mlkem_ek.bytes()
 
 	mut dk_raw := []u8{cap: secp256r1_mlkem768_decapsulation_key_size}
 	mut mlkem_dk_bytes := mlkem_dk.bytes()
-	dk_raw << mlkem_dk_bytes
 	dk_raw << p256_sk
+	dk_raw << mlkem_dk_bytes
 	subtle.zeroize(mut mlkem_dk_bytes)
 
 	ek := SecP256r1Mlkem768EncapsulationKey{
@@ -259,67 +291,51 @@ pub fn secp256r1_mlkem768_keygen_derand(d []u8, z []u8, p256_sk []u8, opts Hybri
 }
 
 // secp256r1_mlkem768_encaps generates a 1153-byte ciphertext
-// (`ct_mlkem768 || ct_p256`) and 32-byte hybrid shared secret using
-// `crypto.rand.bytes`.
+// (`ct_p256 || ct_mlkem768`) and 64-byte hybrid shared secret (`ss_p256 || ss_mlkem`
+// by default) using `crypto.rand.bytes`.
 // EXPERIMENTAL / DRAFT: requires `allow_experimental_unaudited: true`.
-pub fn secp256r1_mlkem768_encaps(ek &SecP256r1Mlkem768EncapsulationKey, opts CombinerOpts) !([]u8, []u8) {
+pub fn secp256r1_mlkem768_encaps(ek &SecP256r1Mlkem768EncapsulationKey, opts SecP256r1CombinerOpts) !([]u8, []u8) {
 	require_experimental_kem(opts.allow_experimental_unaudited, 'secp256r1_mlkem768_encaps')!
+	validate_secp256r1_ek(ek)!
 	mut m := rand.bytes(mlkem.encaps_random_size)!
-	mut eph_sk := rand.bytes(secp256r1_private_key_size)!
+	mut eph_sk := secp256_draw_valid_scalar('SecP256r1MLKEM768 encaps')!
 	defer {
 		subtle.zeroize(mut m)
 		subtle.zeroize(mut eph_sk)
 	}
-	// Retry on the negligible chance a random ephemeral scalar is out of range.
-	for _ in 0 .. 4 {
-		ct, ss := secp256r1_mlkem768_encaps_derand(ek, m, eph_sk,
-			allow_experimental_unaudited: true
-			mode:                         opts.mode
-			salt:                         opts.salt
-			info:                         opts.info
-		) or {
-			mut fresh := rand.bytes(secp256r1_private_key_size)!
-			subtle.zeroize(mut eph_sk)
-			eph_sk = fresh.clone()
-			subtle.zeroize(mut fresh)
-			continue
-		}
-		return ct, ss
-	}
-	return error('hybrid: failed to draw a valid P-256 ephemeral scalar for SecP256r1MLKEM768 encaps')
+	return secp256r1_mlkem768_encaps_derand(ek, m, eph_sk, opts)
 }
 
 // secp256r1_mlkem768_encaps_derand deterministically performs hybrid
 // encapsulation from ML-KEM randomness `m` and ephemeral P-256 scalar `eph_sk`.
 // WARNING: Intended ONLY for KAT verification and reproducible tests; requires `allow_experimental_unaudited: true`.
-pub fn secp256r1_mlkem768_encaps_derand(ek &SecP256r1Mlkem768EncapsulationKey, m []u8, eph_sk []u8, opts CombinerOpts) !([]u8, []u8) {
+pub fn secp256r1_mlkem768_encaps_derand(ek &SecP256r1Mlkem768EncapsulationKey, m []u8, eph_sk []u8, opts SecP256r1CombinerOpts) !([]u8, []u8) {
 	require_experimental_kem(opts.allow_experimental_unaudited, 'secp256r1_mlkem768_encaps_derand')!
-	if ek.raw.len != secp256r1_mlkem768_encapsulation_key_size {
-		return error('hybrid: invalid SecP256r1MLKEM768 encapsulation key length ${ek.raw.len}')
-	}
-	ct_mlkem, mut ss_mlkem := mlkem.encaps_derand(&ek.mlkem_ek, m)!
-	defer {
-		subtle.zeroize(mut ss_mlkem)
-	}
+	validate_secp256r1_ek(ek)!
 	ct_p256 := p256_public_from_scalar(eph_sk)!
 	mut ss_p256 := p256_shared(eph_sk, ek.p256_pk)!
 	defer {
 		subtle.zeroize(mut ss_p256)
 	}
+	ct_mlkem, mut ss_mlkem := mlkem.encaps_derand(&ek.mlkem_ek, m)!
+	defer {
+		subtle.zeroize(mut ss_mlkem)
+	}
 
 	mut ct := []u8{cap: secp256r1_mlkem768_ciphertext_size}
-	ct << ct_mlkem
 	ct << ct_p256
+	ct << ct_mlkem
 
-	ss := secp256_combine(ss_mlkem, ss_p256, ct_p256, ek.p256_pk, opts)!
+	ss := secp256_combine(ss_p256, ss_mlkem, opts)!
 	return ct, ss
 }
 
 // secp256r1_mlkem768_decaps decapsulates a 1153-byte hybrid ciphertext
-// (`ct_mlkem768 || ct_p256`) and derives the 32-byte combined shared secret.
-// An off-curve or malformed P-256 ciphertext point is rejected with an error.
+// (`ct_p256 || ct_mlkem768`) and derives the hybrid shared secret (64-byte
+// `ss_p256 || ss_mlkem` by default). An off-curve or malformed P-256 ciphertext
+// point is rejected with an error.
 // EXPERIMENTAL / DRAFT: requires `allow_experimental_unaudited: true`.
-pub fn secp256r1_mlkem768_decaps(dk &SecP256r1Mlkem768DecapsulationKey, ciphertext []u8, opts CombinerOpts) ![]u8 {
+pub fn secp256r1_mlkem768_decaps(dk &SecP256r1Mlkem768DecapsulationKey, ciphertext []u8, opts SecP256r1CombinerOpts) ![]u8 {
 	require_experimental_kem(opts.allow_experimental_unaudited, 'secp256r1_mlkem768_decaps')!
 	if dk.zeroized {
 		return error('hybrid: SecP256r1MLKEM768 decapsulation key has been zeroized')
@@ -327,17 +343,17 @@ pub fn secp256r1_mlkem768_decaps(dk &SecP256r1Mlkem768DecapsulationKey, cipherte
 	if ciphertext.len != secp256r1_mlkem768_ciphertext_size {
 		return error('hybrid: invalid SecP256r1MLKEM768 ciphertext length ${ciphertext.len}, expected ${secp256r1_mlkem768_ciphertext_size}')
 	}
-	ct_mlkem := ciphertext[..mlkem.ct_size_768]
-	ct_p256 := ciphertext[mlkem.ct_size_768..secp256r1_mlkem768_ciphertext_size]
+	ct_p256 := ciphertext[..secp256r1_public_key_size]
+	ct_mlkem := ciphertext[secp256r1_public_key_size..secp256r1_mlkem768_ciphertext_size]
 
-	mut ss_mlkem := mlkem.decaps(&dk.mlkem_dk, ct_mlkem)!
-	defer {
-		subtle.zeroize(mut ss_mlkem)
-	}
 	mut ss_p256 := p256_shared(dk.p256_sk, ct_p256)!
 	defer {
 		subtle.zeroize(mut ss_p256)
 	}
+	mut ss_mlkem := mlkem.decaps(&dk.mlkem_dk, ct_mlkem)!
+	defer {
+		subtle.zeroize(mut ss_mlkem)
+	}
 
-	return secp256_combine(ss_mlkem, ss_p256, ct_p256, dk.p256_pk, opts)
+	return secp256_combine(ss_p256, ss_mlkem, opts)
 }

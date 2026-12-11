@@ -7,11 +7,13 @@ module hybrid
 // (mod p) with signed limb coefficients. Scalar multiplication uses
 // Jacobian coordinates with a double-and-add-always ladder over all 256
 // scalar bits; the add step's exceptional cases (R = infinity, R = P,
-// R = -P) are corrected with branchless mask selects, so the operation
-// sequence does not depend on secret scalar bits. This replaces the
-// previous stdlib `crypto.ecdsa` backend dependency (C-backed in current
-// V) so the SecP256r1MLKEM768 profile is pure-V like the rest of vpqc.
-// Internal to the `hybrid` package; not a general-purpose P-256 API.
+// R = -P) are corrected with branchless mask selects, and `fe256_reduce`
+// executes fixed unconditional folding passes without secret-dependent
+// branches (formal `dudect` / side-channel verification is still pending).
+// This replaces the previous stdlib `crypto.ecdsa` backend dependency
+// (C-backed in current V) so the SecP256r1MLKEM768 profile is pure-V like
+// the rest of vpqc. Internal to the `hybrid` package; not a general-purpose
+// P-256 API.
 
 const fe256_prime_limbs = [u32(0xffffffff), 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000,
 	0x00000001, 0xffffffff]
@@ -46,26 +48,24 @@ fn fe256_from_limbs(l []u32) Fe256 {
 }
 
 // fe256_reduce folds a wide signed-limb value (base 2^32, 16 limbs) modulo
-// p, normalizes carries, and applies a branchless conditional subtraction.
+// p using a fixed, unconditional number of folding passes (avoiding
+// secret-dependent branches; formal `dudect` side-channel verification is
+// still pending), normalizes carries, and applies a branchless conditional
+// subtraction.
 fn fe256_reduce(mut x [16]i64) Fe256 {
 	for i := 15; i >= 8; i-- {
 		v := x[i]
-		if v != 0 {
-			x[i] = 0
-			x[i - 1] += v
-			x[i - 2] -= v
-			x[i - 5] -= v
-			x[i - 8] += v
-		}
+		x[i] = 0
+		x[i - 1] += v
+		x[i - 2] -= v
+		x[i - 5] -= v
+		x[i - 8] += v
 	}
 	for _ in 0 .. 6 {
 		for i in 0 .. 8 {
 			carry := x[i] >> 32
 			x[i] &= 0xffffffff
 			x[i + 1] += carry
-		}
-		if x[8] == 0 {
-			break
 		}
 		v := x[8]
 		x[8] = 0
