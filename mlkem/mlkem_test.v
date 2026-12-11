@@ -206,6 +206,30 @@ fn test_malformed_keys_and_ciphertexts_rejected() {
 	}
 }
 
+fn test_tamper_last_ciphertext_byte_implicit_rejection() {
+	// Ported coverage idea from metif12/RamzAra mlkem_harsh_test.v
+	// (tamper first AND last ciphertext bytes); vpqc previously flipped
+	// only byte 0. The last ciphertext byte carries the highest bits of
+	// the final compressed coefficient, so exercise it explicitly.
+	for kind in [Kind.ml_kem_512, .ml_kem_768, .ml_kem_1024] {
+		ek, mut dk := keygen(kind) or { panic(err) }
+		ct, ss := encaps(&ek) or { panic(err) }
+		mut bad_ct := ct.clone()
+		bad_ct[bad_ct.len - 1] ^= 0x80
+		ss_rejected := decaps(&dk, bad_ct) or { panic(err) }
+		assert ss_rejected.len == shared_secret_size
+		assert ss_rejected != ss, 'last-byte tamper must change the secret for ${kind}'
+
+		dk_raw := dk.bytes()
+		z := dk_raw[dk_raw.len - 32..]
+		mut j_in := []u8{cap: 32 + bad_ct.len}
+		j_in << z
+		j_in << bad_ct
+		assert ss_rejected == sha3.shake256(j_in, shared_secret_size)
+		dk.zeroize()
+	}
+}
+
 fn test_zeroized_decapsulation_key_rejected() {
 	ek, mut dk := keygen(.ml_kem_768) or { panic(err) }
 	ct, _ := encaps(&ek) or { panic(err) }
