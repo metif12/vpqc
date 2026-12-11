@@ -1,6 +1,5 @@
 module hybrid
 
-import crypto.ecdsa
 import crypto.hkdf
 import crypto.rand
 import crypto.sha256
@@ -31,7 +30,7 @@ pub const secp256r1_mlkem768_decapsulation_key_size = mlkem.dk_size_768 + secp25
 pub const secp256r1_mlkem768_ciphertext_size = mlkem.ct_size_768 + secp256r1_public_key_size
 
 // secp256r1_mlkem768_label is the custom domain-separation label for the
-// vpqc SecP256r1MLKEM768 standalone KEM combiner (25 bytes).
+// vpqc SecP256r1MLKEM768 standalone KEM combiner (26 bytes).
 pub const secp256r1_mlkem768_label = 'vpqc-secp256r1-mlkem768-v1'
 
 // SecP256r1Mlkem768EncapsulationKey holds a validated SecP256r1MLKEM768 public
@@ -55,57 +54,28 @@ mut:
 	zeroized bool
 }
 
-fn p256_options() ecdsa.CurveOptions {
-	return ecdsa.CurveOptions{
-		nid:        .prime256v1
-		fixed_size: true
-	}
-}
-
-fn p256_priv_from_scalar(scalar []u8) !ecdsa.PrivateKey {
+fn p256_public_from_scalar(scalar []u8) ![]u8 {
 	if scalar.len != secp256r1_private_key_size {
 		return error('hybrid: invalid P-256 scalar length ${scalar.len}, expected ${secp256r1_private_key_size}')
 	}
-	if subtle.constant_time_is_zero(scalar) == 1 {
-		return error('hybrid: P-256 scalar cannot be all zeros')
-	}
-	// `new_key_from_seed` range-checks the scalar to [1, n-1] for prime256v1.
-	return ecdsa.new_key_from_seed(scalar, p256_options())!
+	// Pure-V secp256r1 scalar multiplication (secp256r1.v); the scalar is
+	// range-checked to [1, n-1] inside.
+	return secp256_public_from_scalar(scalar)
 }
 
-fn p256_public_from_scalar(scalar []u8) ![]u8 {
-	priv := p256_priv_from_scalar(scalar)!
-	defer {
-		priv.free()
-	}
-	pubkey := priv.public_key()!
-	defer {
-		pubkey.free()
-	}
-	return pubkey.uncompressed_bytes()!
-}
-
-fn p256_peer_public(peer_pk []u8) !ecdsa.PublicKey {
+fn p256_validate_peer(peer_pk []u8) ! {
 	if peer_pk.len != secp256r1_public_key_size {
 		return error('hybrid: invalid P-256 public key length ${peer_pk.len}, expected ${secp256r1_public_key_size}')
 	}
 	if subtle.constant_time_is_zero(peer_pk) == 1 {
 		return error('hybrid: P-256 public key is all zeros')
 	}
-	// `from_uncompressed_bytes` validates the point is on the P-256 curve.
-	return ecdsa.PublicKey.from_uncompressed_bytes(peer_pk, p256_options())!
+	// Validates prefix, coordinate range, and the curve equation.
+	_, _ := secp256_peer_point(peer_pk)!
 }
 
 fn p256_shared(scalar []u8, peer_pk []u8) ![]u8 {
-	priv := p256_priv_from_scalar(scalar)!
-	defer {
-		priv.free()
-	}
-	peer := p256_peer_public(peer_pk)!
-	defer {
-		peer.free()
-	}
-	return priv.derive_shared_secret(peer)!
+	return secp256_shared_secret(scalar, peer_pk)
 }
 
 fn secp256_combine(ss_mlkem []u8, ss_p256 []u8, ct_p256 []u8, pk_p256 []u8, opts CombinerOpts) ![]u8 {
@@ -166,8 +136,7 @@ pub fn secp256r1_mlkem768_encapsulation_key_from_bytes(raw []u8, opts HybridOpts
 		return error('hybrid: invalid SecP256r1MLKEM768 encapsulation key length ${raw.len}, expected ${secp256r1_mlkem768_encapsulation_key_size}')
 	}
 	p256_bytes := raw[mlkem.ek_size_768..secp256r1_mlkem768_encapsulation_key_size]
-	peer := p256_peer_public(p256_bytes)!
-	peer.free()
+	p256_validate_peer(p256_bytes)!
 	mlkem_ek := mlkem.encapsulation_key_from_bytes(.ml_kem_768, raw[..mlkem.ek_size_768])!
 	return SecP256r1Mlkem768EncapsulationKey{
 		mlkem_ek: mlkem_ek

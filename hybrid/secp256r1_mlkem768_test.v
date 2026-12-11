@@ -1,5 +1,6 @@
 module hybrid
 
+import encoding.hex
 import vpqc.mlkem
 
 fn test_secp256r1_requires_explicit_experimental_opt_in() {
@@ -129,6 +130,29 @@ fn test_secp256r1_derand_deterministic_and_component_matches_python() {
 	) {
 		assert false, 'P-256 scalar >= curve order must be rejected'
 	}
+}
+
+fn test_secp256r1_pure_v_scalar_edge_vectors() {
+	// Pure-V secp256r1 edge scalars: 1*G == G and (n-1)*G == -G, with
+	// expected points from the secp256r1 domain parameters (FIPS 186-5).
+	d := []u8{len: 32, init: u8(index + 1)}
+	z := []u8{len: 32, init: u8(index + 33)}
+	mut one := []u8{len: 32}
+	one[31] = 1
+	ek1, mut dk1 := secp256r1_mlkem768_keygen_derand(d, z, one,
+		allow_experimental_unaudited: true
+	) or { panic(err) }
+	dk1.zeroize()
+	assert ek1.bytes()[mlkem.ek_size_768..].hex() == '046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
+
+	n_minus_1 := hex.decode('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550') or {
+		panic(err)
+	}
+	ek2, mut dk2 := secp256r1_mlkem768_keygen_derand(d, z, n_minus_1,
+		allow_experimental_unaudited: true
+	) or { panic(err) }
+	dk2.zeroize()
+	assert ek2.bytes()[mlkem.ek_size_768..].hex() == '046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a'
 }
 
 fn test_secp256r1_rejects_malformed_points() {
