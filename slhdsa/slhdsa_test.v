@@ -2,6 +2,7 @@ module slhdsa
 
 import crypto.sha256
 import encoding.hex
+import vpqc.subtle
 
 struct SlhKat {
 	kind       Kind
@@ -147,6 +148,65 @@ fn test_pure_v_randomized_roundtrip() {
 		assert pk.verify(sig, msg, context: 'vpqc') or { panic(err) }
 		assert (pk.verify(sig, 'tampered'.bytes(), context: 'vpqc') or { false }) == false
 	}
+}
+
+fn test_param_table_all12() {
+	// Full FIPS 205 Table 2 size pin (values cross-checked against the
+	// independently maintained metif12/RamzAra slh_dsa params table).
+	n_vals := [16, 16, 24, 24, 32, 32, 16, 16, 24, 24, 32, 32]
+	sig_vals := [7856, 17088, 16224, 35664, 29792, 49856, 7856, 17088, 16224, 35664, 29792, 49856]
+	assert fips205_all12_kats.len == 12
+	for i, tv in fips205_all12_kats {
+		info := tv.kind.param_info()
+		assert info.n_bytes == n_vals[i], '${info.name}: n'
+		assert info.seed_size == 3 * info.n_bytes, '${info.name}: seed size'
+		assert info.public_key_size == 2 * info.n_bytes, '${info.name}: pk size'
+		assert info.secret_key_size == 4 * info.n_bytes, '${info.name}: sk size'
+		assert info.signature_size == sig_vals[i], '${info.name}: sig size'
+	}
+}
+
+fn test_key_serialization_roundtrip() {
+	// Ported coverage idea from metif12/RamzAra slh_dsa kat_test.v
+	// (test_key_serialization): serialized keys must reload byte-equal
+	// and the reloaded signing key must reproduce signatures.
+	msg := 'vpqc slhdsa serialization'.bytes()
+	for kind in [Kind.shake_128f, .sha2_128f, .shake_192s] {
+		info := kind.param_info()
+		mut sk := pure_from_seed(sequential_seed(info.n_bytes), kind) or { panic(err) }
+		pk := sk.public_key() or { panic(err) }
+		mut sk_raw := sk.bytes() or { panic(err) }
+		assert sk_raw.len == info.secret_key_size
+		mut sk2 := pure_private_key_from_bytes(sk_raw, kind) or { panic(err) }
+		mut pk2 := pure_public_key_from_bytes(pk.bytes(), kind) or { panic(err) }
+		assert pk2.bytes() == pk.bytes(), '${info.name}: pk serialization'
+		sig1 := sk.sign(msg, context: 'ser', deterministic: true) or { panic(err) }
+		sig2 := sk2.sign(msg, context: 'ser', deterministic: true) or { panic(err) }
+		assert sig2 == sig1, '${info.name}: reloaded sk deterministic sig'
+		assert pk2.verify(sig2, msg, context: 'ser') or { panic(err) }
+		subtle.zeroize(mut sk_raw)
+		sk.zeroize()
+		sk2.zeroize()
+	}
+}
+
+fn test_verify_rejects_truncated_and_trailing_signatures() {
+	// Exact-length signature gate (RamzAra slh_dsa kat_test.v asserts the
+	// same): truncated, trailing-garbage, and empty signatures must fail.
+	kind := Kind.shake_128f
+	mut sk := pure_from_seed(sequential_seed(16), kind) or { panic(err) }
+	defer {
+		sk.zeroize()
+	}
+	pk := sk.public_key() or { panic(err) }
+	msg := 'length gate'.bytes()
+	sig := sk.sign(msg, context: 'len-gate', deterministic: true) or { panic(err) }
+	assert pk.verify(sig, msg, context: 'len-gate') or { panic(err) }
+	assert (pk.verify(sig[..sig.len - 1], msg, context: 'len-gate') or { false }) == false
+	mut long_sig := sig.clone()
+	long_sig << u8(0x00)
+	assert (pk.verify(long_sig, msg, context: 'len-gate') or { false }) == false
+	assert (pk.verify([]u8{}, msg, context: 'len-gate') or { false }) == false
 }
 
 fn test_provider_behavior_and_openssl_interop() {
